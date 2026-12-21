@@ -333,10 +333,1790 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="./js/cdxml_engine.js"></script>
-  <script src="./js/aligner.js"></script>
-  <script src="./js/pptx_scanner.js"></script>
-  <script src="./js/templates.js"></script>
+  <script>
+/**
+ * 纯浏览器端 ChemDraw CDXML / CDX 解析与几何引擎（零外部依赖）
+ * 1. 使用浏览器原生 DOMParser / XMLSerializer 解析与导出 .cdxml
+ * 2. 支持 SupersededBy 配对 <graphic> 同步更新，以及单行化学式/编号小片段识别
+ * 3. 纯 JS DataView 实现二进制 .cdx (VjCD0100) -> .cdxml 转换
+ */
+(function (global) {
+  "use strict";
+
+  const ELEMENT_SYMBOLS = {
+    "1": "H", "5": "B", "6": "C", "7": "N", "8": "O", "9": "F",
+    "11": "Na", "12": "Mg", "14": "Si", "15": "P", "16": "S", "17": "Cl",
+    "19": "K", "26": "Fe", "29": "Cu", "30": "Zn", "35": "Br",
+    "46": "Pd", "53": "I",
+  };
+
+  function makeBBox(left, top, right, bottom) {
+    return {
+      left, top, right, bottom,
+      get width() { return Math.max(0, this.right - this.left); },
+      get height() { return Math.max(0, this.bottom - this.top); },
+      get cx() { return (this.left + this.right) / 2; },
+      get cy() { return (this.top + this.bottom) / 2; },
+      translated(dx, dy) {
+        return makeBBox(this.left + dx, this.top + dy, this.right + dx, this.bottom + dy);
+      },
+      toDict() {
+        return {
+          left: round2(this.left), top: round2(this.top),
+          right: round2(this.right), bottom: round2(this.bottom),
+          width: round2(this.width), height: round2(this.height),
+          cx: round2(this.cx), cy: round2(this.cy),
+        };
+      },
+    };
+  }
+
+  function round2(v) { return Math.round(v * 100) / 100; }
+  function fmt2(v) { return Number(v).toFixed(2); }
+
+  function parseFloats(attr) {
+    if (!attr) return [];
+    const parts = attr.trim().split(/\s+/);
+    const out = [];
+    for (const p of parts) {
+      const n = parseFloat(p);
+      if (!Number.isNaN(n)) out.push(n);
+    }
+    return out;
+  }
+
+  function stripDoctype(xmlText) {
+    const lines = xmlText.split(/\r?\n/);
+    const out = [];
+    let skip = false;
+    for (const line of lines) {
+      const s = line.trim();
+      if (s.startsWith("<!DOCTYPE")) {
+        if (!s.includes(">")) skip = true;
+        continue;
+      }
+      if (skip) {
+        if (s.includes(">")) skip = false;
+        continue;
+      }
+      out.push(line);
+    }
+    return out.join("\n");
+  }
+
+  function extractTextContent(elem) {
+    if (!elem) return "";
+    const sNodes = elem.getElementsByTagName("s");
+    if (sNodes.length > 0) {
+      let out = "";
+      for (let i = 0; i < sNodes.length; i++) out += sNodes[i].textContent || "";
+      return out;
+    }
+    return elem.textContent || "";
+  }
+
+  function estimateTextBBox(elem) {
+    const bb = parseFloats(elem.getAttribute("BoundingBox"));
+    if (bb.length === 4) return makeBBox(bb[0], bb[1], bb[2], bb[3]);
+
+    const p = parseFloats(elem.getAttribute("p"));
+    const x = p.length >= 2 ? p[0] : 0;
+    const y = p.length >= 2 ? p[1] : 0;
+    const text = extractTextContent(elem);
+    const lines = text.split(/\r?\n/);
+    let fontSize = 10;
+    const sNodes = elem.getElementsByTagName("s");
+    for (let i = 0; i < sNodes.length; i++) {
+      const sz = parseFloat(sNodes[i].getAttribute("size"));
+      if (!Number.isNaN(sz)) fontSize = Math.max(fontSize, sz);
+    }
+    const maxChars = Math.max(1, ...lines.map(l => l.length));
+    const width = Math.max(8, maxChars * fontSize * 0.56);
+    const lh = fontSize * 1.25;
+    const height = Math.max(lh, lines.length * lh);
+    const just = (elem.getAttribute("CaptionJustification") || elem.getAttribute("Justification") || "Left").toLowerCase();
+    let left = x;
+    if (just === "center") left = x - width / 2;
+    else if (just === "right") left = x - width;
+    const top = y - fontSize * 0.85;
+    return makeBBox(left, top, left + width, top + height);
+  }
+
+  function computeFragmentGeometry(elem) {
+    const atomsMap = new Map();
+    const atomsList = [];
+    const bondsList = [];
+    const xs = [], ys = [];
+
+    const nNodes = elem.getElementsByTagName("n");
+    for (let i = 0; i < nNodes.length; i++) {
+      const n = nNodes[i];
+      const nid = n.getAttribute("id") || "";
+      const p = parseFloats(n.getAttribute("p"));
+      if (p.length < 2) continue;
+      const x = p[0], y = p[1];
+      let labelText = "";
+      for (let c = 0; c < n.childNodes.length; c++) {
+        const ch = n.childNodes[c];
+        if (ch.nodeType === 1 && ch.tagName === "t") {
+          labelText = extractTextContent(ch).trim();
+          break;
+        }
+      }
+      if (!labelText) {
+        const elNum = n.getAttribute("Element");
+        if (elNum && ELEMENT_SYMBOLS[elNum]) labelText = ELEMENT_SYMBOLS[elNum];
+      }
+      const atomInfo = { id: nid, x, y, label: labelText };
+      atomsMap.set(nid, atomInfo);
+      atomsList.push(atomInfo);
+      xs.push(x); ys.push(y);
+      if (labelText) {
+        const padX = Math.max(5, labelText.length * 3.2);
+        xs.push(x - padX, x + padX);
+        ys.push(y - 5.5, y + 5.5);
+      }
+    }
+
+    const bNodes = elem.getElementsByTagName("b");
+    for (let i = 0; i < bNodes.length; i++) {
+      const b = bNodes[i];
+      const bId = b.getAttribute("B") || "";
+      const eId = b.getAttribute("E") || "";
+      if (atomsMap.has(bId) && atomsMap.has(eId)) {
+        const a1 = atomsMap.get(bId), a2 = atomsMap.get(eId);
+        bondsList.push({
+          x1: a1.x, y1: a1.y, x2: a2.x, y2: a2.y,
+          order: b.getAttribute("Order") || "1",
+          display: b.getAttribute("Display") || "",
+        });
+      }
+    }
+
+    const bb = parseFloats(elem.getAttribute("BoundingBox"));
+    let bbox;
+    if (bb.length === 4) {
+      bbox = makeBBox(bb[0], bb[1], bb[2], bb[3]);
+    } else if (xs.length && ys.length) {
+      bbox = makeBBox(Math.min(...xs) - 3, Math.min(...ys) - 3, Math.max(...xs) + 3, Math.max(...ys) + 3);
+    } else {
+      bbox = makeBBox(0, 0, 20, 20);
+    }
+
+    const isTextLike = bondsList.length === 0 || bbox.height <= 16.0;
+    return { bbox, atomsList, bondsList, isTextLike };
+  }
+
+  function computeArrowGeometry(elem) {
+    let tail = null, head = null;
+    if (elem.tagName === "arrow") {
+      const t = parseFloats(elem.getAttribute("Tail3D"));
+      const h = parseFloats(elem.getAttribute("Head3D"));
+      if (t.length >= 2 && h.length >= 2) {
+        tail = [t[0], t[1]];
+        head = [h[0], h[1]];
+      }
+    }
+    if (!tail || !head) {
+      const bb = parseFloats(elem.getAttribute("BoundingBox"));
+      if (bb.length === 4) {
+        if (elem.tagName === "graphic") {
+          head = [bb[0], bb[1]];
+          tail = [bb[2], bb[3]];
+        } else {
+          tail = [bb[0], (bb[1] + bb[3]) / 2];
+          head = [bb[2], (bb[1] + bb[3]) / 2];
+        }
+      } else {
+        tail = [0, 0]; head = [60, 0];
+      }
+    }
+    const dx = head[0] - tail[0], dy = head[1] - tail[1];
+    let dir = "diag";
+    if (Math.abs(dx) >= Math.abs(dy) * 2) dir = dx >= 0 ? "right" : "left";
+    else if (Math.abs(dy) >= Math.abs(dx) * 2) dir = dy >= 0 ? "down" : "up";
+
+    let left = Math.min(tail[0], head[0]), right = Math.max(tail[0], head[0]);
+    let top = Math.min(tail[1], head[1]), bottom = Math.max(tail[1], head[1]);
+    if (bottom - top < 3.75) {
+      const my = (top + bottom) / 2;
+      top = my - 2.25; bottom = my + 1.50;
+    }
+    if (right - left < 6) {
+      const mx = (left + right) / 2;
+      left = mx - 3; right = mx + 3;
+    }
+    return { bbox: makeBBox(left, top, right, bottom), tail, head, dir };
+  }
+
+  function isArrowElement(el) {
+    if (el.tagName === "arrow") return true;
+    if (el.tagName === "graphic") {
+      const gt = (el.getAttribute("GraphicType") || "").toLowerCase();
+      const at = (el.getAttribute("ArrowType") || "").toLowerCase();
+      if (at || gt === "line") return true;
+    }
+    return false;
+  }
+
+  function isPlusGraphic(el) {
+    return el.tagName === "graphic" &&
+      (el.getAttribute("GraphicType") || "").toLowerCase() === "symbol" &&
+      (el.getAttribute("SymbolType") || "").toLowerCase() === "plus";
+  }
+
+  function isPlusText(t) {
+    const s = (t || "").trim();
+    return s === "+" || s === "＋";
+  }
+
+  function parseCdxml(xmlText) {
+    const cleaned = stripDoctype(xmlText);
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(cleaned, "application/xml");
+    const errNode = doc.getElementsByTagName("parsererror")[0];
+    if (errNode) throw new Error("CDXML XML 解析失败，请确认文件格式完整。");
+
+    const root = doc.documentElement;
+    const page = root.getElementsByTagName("page")[0];
+    if (!page) throw new Error("CDXML 文件中未找到 <page> 元素。");
+
+    const supersededMap = new Map();
+    const supersededIds = new Set();
+    const children = [];
+    for (let i = 0; i < page.childNodes.length; i++) {
+      if (page.childNodes[i].nodeType === 1) children.push(page.childNodes[i]);
+    }
+    for (const ch of children) {
+      const sb = ch.getAttribute("SupersededBy");
+      if (sb) {
+        supersededMap.set(sb, ch);
+        const cid = ch.getAttribute("id");
+        if (cid) supersededIds.add(cid);
+      }
+    }
+
+    const objects = [];
+    let autoIdx = 1;
+
+    for (const ch of children) {
+      const objId = ch.getAttribute("id") || `auto_${autoIdx++}`;
+      if (supersededIds.has(objId) || ch.tagName === "scheme") continue;
+
+      if (ch.tagName === "fragment") {
+        const { bbox, atomsList, bondsList, isTextLike } = computeFragmentGeometry(ch);
+        if (isTextLike) {
+          let txt = "";
+          const n0 = ch.getElementsByTagName("n")[0];
+          const t0 = n0 ? n0.getElementsByTagName("t")[0] : null;
+          txt = t0 ? extractTextContent(t0).trim() : extractTextContent(ch).trim();
+          objects.push({
+            obj_id: objId, kind: "text", element: ch, bbox, text: txt,
+            atoms: atomsList, bonds: bondsList, role: "unknown", row_index: -1, attached_to: null,
+            arrow_tail: null, arrow_head: null, arrow_dir: "right", paired_graphic: null,
+          });
+        } else {
+          objects.push({
+            obj_id: objId, kind: "fragment", element: ch, bbox, text: "",
+            atoms: atomsList, bonds: bondsList, role: "unknown", row_index: -1, attached_to: null,
+            arrow_tail: null, arrow_head: null, arrow_dir: "right", paired_graphic: null,
+          });
+        }
+      } else if (isPlusGraphic(ch)) {
+        const bb = parseFloats(ch.getAttribute("BoundingBox"));
+        const bbox = bb.length === 4
+          ? makeBBox(Math.min(bb[0], bb[2]), Math.min(bb[1], bb[3]), Math.max(bb[0], bb[2]), Math.max(bb[1], bb[3]))
+          : makeBBox(0, 0, 12, 12);
+        objects.push({
+          obj_id: objId, kind: "plus", element: ch, bbox, text: "+",
+          atoms: [], bonds: [], role: "unknown", row_index: -1, attached_to: null,
+          arrow_tail: null, arrow_head: null, arrow_dir: "right", paired_graphic: null,
+        });
+      } else if (isArrowElement(ch)) {
+        const { bbox, tail, head, dir } = computeArrowGeometry(ch);
+        objects.push({
+          obj_id: objId, kind: "arrow", element: ch, bbox, text: "",
+          atoms: [], bonds: [], role: "unknown", row_index: -1, attached_to: null,
+          arrow_tail: tail, arrow_head: head, arrow_dir: dir,
+          paired_graphic: supersededMap.get(objId) || null,
+        });
+      } else if (ch.tagName === "t") {
+        const text = extractTextContent(ch);
+        const bbox = estimateTextBBox(ch);
+        const kind = isPlusText(text) ? "plus" : "text";
+        objects.push({
+          obj_id: objId, kind, element: ch, bbox, text: text.trim(),
+          atoms: [], bonds: [], role: "unknown", row_index: -1, attached_to: null,
+          arrow_tail: null, arrow_head: null, arrow_dir: "right", paired_graphic: null,
+        });
+      } else if (ch.tagName === "group") {
+        const { bbox, atomsList, bondsList } = computeFragmentGeometry(ch);
+        objects.push({
+          obj_id: objId, kind: atomsList.length ? "fragment" : "other", element: ch, bbox, text: "",
+          atoms: atomsList, bonds: bondsList, role: "unknown", row_index: -1, attached_to: null,
+          arrow_tail: null, arrow_head: null, arrow_dir: "right", paired_graphic: null,
+        });
+      }
+    }
+
+    return { doc, root, page, objects };
+  }
+
+  function translateElement(elem, dx, dy) {
+    if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) return;
+    const all = [elem, ...elem.getElementsByTagName("*")];
+    for (const node of all) {
+      const pAttr = node.getAttribute("p");
+      if (pAttr) {
+        const v = parseFloats(pAttr);
+        if (v.length >= 2) {
+          v[0] += dx; v[1] += dy;
+          node.setAttribute("p", v.map(fmt2).join(" "));
+        }
+      }
+      const bbAttr = node.getAttribute("BoundingBox");
+      if (bbAttr) {
+        const v = parseFloats(bbAttr);
+        if (v.length === 4) {
+          v[0] += dx; v[1] += dy; v[2] += dx; v[3] += dy;
+          node.setAttribute("BoundingBox", v.map(fmt2).join(" "));
+        }
+      }
+      for (const attr of ["Tail3D", "Head3D", "Center3D", "MajorAxisEnd3D", "MinorAxisEnd3D"]) {
+        const s = node.getAttribute(attr);
+        if (s) {
+          const v = parseFloats(s);
+          if (v.length >= 2) {
+            v[0] += dx; v[1] += dy;
+            node.setAttribute(attr, v.map(fmt2).join(" "));
+          }
+        }
+      }
+    }
+  }
+
+  function setHorizontalArrowGeometry(obj, newTailX, newHeadX, newY) {
+    const elem = obj.element;
+    let tail, head;
+    if (obj.arrow_dir === "left") {
+      tail = [Math.max(newTailX, newHeadX), newY];
+      head = [Math.min(newTailX, newHeadX), newY];
+    } else {
+      tail = [Math.min(newTailX, newHeadX), newY];
+      head = [Math.max(newTailX, newHeadX), newY];
+    }
+    const left = Math.min(tail[0], head[0]);
+    const right = Math.max(tail[0], head[0]);
+    if (elem.tagName === "arrow") {
+      elem.setAttribute("Tail3D", `${fmt2(tail[0])} ${fmt2(tail[1])} 0`);
+      elem.setAttribute("Head3D", `${fmt2(head[0])} ${fmt2(head[1])} 0`);
+      elem.setAttribute("BoundingBox", `${fmt2(left)} ${fmt2(newY - 2.25)} ${fmt2(right)} ${fmt2(newY + 1.50)}`);
+      if (obj.paired_graphic) {
+        obj.paired_graphic.setAttribute("BoundingBox", `${fmt2(head[0])} ${fmt2(head[1])} ${fmt2(tail[0])} ${fmt2(tail[1])}`);
+      }
+    } else if (elem.tagName === "graphic") {
+      elem.setAttribute("BoundingBox", `${fmt2(head[0])} ${fmt2(head[1])} ${fmt2(tail[0])} ${fmt2(tail[1])}`);
+    }
+    obj.arrow_tail = tail;
+    obj.arrow_head = head;
+    obj.bbox = makeBBox(left, newY - 2.25, right, newY + 1.50);
+  }
+
+  function updateObjectAfterTranslate(obj, dx, dy) {
+    translateElement(obj.element, dx, dy);
+    if (obj.paired_graphic) translateElement(obj.paired_graphic, dx, dy);
+    obj.bbox = obj.bbox.translated(dx, dy);
+    if (obj.arrow_tail) obj.arrow_tail = [obj.arrow_tail[0] + dx, obj.arrow_tail[1] + dy];
+    if (obj.arrow_head) obj.arrow_head = [obj.arrow_head[0] + dx, obj.arrow_head[1] + dy];
+    for (const a of obj.atoms) { a.x += dx; a.y += dy; }
+    for (const b of obj.bonds) { b.x1 += dx; b.y1 += dy; b.x2 += dx; b.y2 += dy; }
+  }
+
+  function setTextCenterJustification(elem, bbox) {
+    if (elem.tagName !== "t") return;
+    elem.setAttribute("CaptionJustification", "Center");
+    elem.setAttribute("Justification", "Center");
+    const p = parseFloats(elem.getAttribute("p"));
+    if (p.length >= 2) elem.setAttribute("p", `${fmt2(bbox.cx)} ${fmt2(p[1])}`);
+  }
+
+  function serializeCdxml(doc) {
+    const root = doc.documentElement;
+    const page = root.getElementsByTagName("page")[0];
+    if (page) {
+      const xs = [], ys = [];
+      const all = page.getElementsByTagName("*");
+      for (let i = 0; i < all.length; i++) {
+        const el = all[i];
+        const bb = parseFloats(el.getAttribute("BoundingBox"));
+        if (bb.length === 4) { xs.push(bb[0], bb[2]); ys.push(bb[1], bb[3]); }
+        const p = parseFloats(el.getAttribute("p"));
+        if (p.length >= 2) { xs.push(p[0]); ys.push(p[1]); }
+        for (const k of ["Tail3D", "Head3D"]) {
+          const v = parseFloats(el.getAttribute(k));
+          if (v.length >= 2) { xs.push(v[0]); ys.push(v[1]); }
+        }
+      }
+      if (xs.length && ys.length) {
+        const pad = 12;
+        root.setAttribute("BoundingBox", `${fmt2(Math.min(...xs) - pad)} ${fmt2(Math.min(...ys) - pad)} ${fmt2(Math.max(...xs) + pad)} ${fmt2(Math.max(...ys) + pad)}`);
+      }
+    }
+    const body = new XMLSerializer().serializeToString(root);
+    return (
+      '<?xml version="1.0" encoding="UTF-8" ?>\n' +
+      '<!DOCTYPE CDXML SYSTEM "http://www.cambridgesoft.com/xml/cdxml.dtd" >\n' +
+      body + "\n"
+    );
+  }
+
+  // ==================== 二进制 .cdx -> .cdxml 转换 ====================
+  const CDX_OBJ_TAGS = {
+    0x8000: "CDXML", 0x8001: "page", 0x8002: "group", 0x8003: "fragment",
+    0x8004: "n", 0x8005: "b", 0x8006: "t", 0x8007: "graphic", 0x8027: "arrow",
+  };
+  const CDX_GRAPHIC_TYPES = { 0: "Undefined", 1: "Line", 2: "Arc", 3: "Rectangle", 4: "Oval", 5: "Orbital", 6: "Bracket", 7: "Symbol" };
+  const CDX_ARROW_TYPES = { 0: "NoHead", 1: "HalfHead", 2: "FullHead", 4: "Resonance", 8: "Equilibrium", 16: "Hollow", 32: "RetroSynthetic" };
+  const CDX_SYMBOL_TYPES = { 0: "LonePair", 1: "Electron", 2: "RadicalCation", 3: "RadicalAnion", 4: "CirclePlus", 5: "CircleMinus", 6: "Dagger", 7: "DoubleDagger", 8: "Plus", 9: "Minus" };
+  const CDX_JUST = { "-1": "Right", "0": "Left", "1": "Center", "2": "Full", "3": "Above", "4": "Below", "5": "Auto" };
+
+  function isCdxBinary(bytes) {
+    if (!bytes || bytes.length < 22) return false;
+    const sig = "VjCD0100";
+    for (let i = 0; i < 8; i++) {
+      if (bytes[i] !== sig.charCodeAt(i)) return false;
+    }
+    return true;
+  }
+
+  function cdxBytesToCdxml(bytes) {
+    if (!isCdxBinary(bytes)) throw new Error("不是有效的 ChemDraw .cdx 二进制文件。");
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let pos = 22;
+    const nLen = bytes.length;
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(
+      '<CDXML BondLength="14.40" LineWidth="0.60" LabelFont="3" LabelSize="10" CaptionFont="3" CaptionSize="10">' +
+      '<colortable><color r="1" g="1" b="1"/><color r="0" g="0" b="0"/></colortable>' +
+      '<fonttable><font id="3" charset="iso-8859-1" name="Arial"/></fonttable></CDXML>',
+      "application/xml"
+    );
+    const root = doc.documentElement;
+    const stack = [root];
+    const decoderUtf8 = new TextDecoder("utf-8", { fatal: false });
+    const fixedToPt = v => v / 65536.0;
+
+    while (pos + 2 <= nLen) {
+      const tag = dv.getUint16(pos, true);
+      pos += 2;
+      if (tag === 0x0000) {
+        if (stack.length > 1) stack.pop();
+        continue;
+      }
+      if (tag & 0x8000) {
+        if (pos + 4 > nLen) break;
+        const objId = dv.getUint32(pos, true);
+        pos += 4;
+        const xmlTag = CDX_OBJ_TAGS[tag];
+        let parent = root;
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if (stack[i]) { parent = stack[i]; break; }
+        }
+        if (xmlTag && xmlTag !== "CDXML") {
+          const el = doc.createElement(xmlTag);
+          el.setAttribute("id", String(objId));
+          parent.appendChild(el);
+          stack.push(el);
+        } else {
+          stack.push(null);
+        }
+        continue;
+      }
+
+      if (pos + 2 > nLen) break;
+      let propLen = dv.getUint16(pos, true);
+      pos += 2;
+      if (propLen === 0xFFFF) {
+        if (pos + 4 > nLen) break;
+        propLen = dv.getUint32(pos, true);
+        pos += 4;
+      }
+      if (pos + propLen > nLen) break;
+      const pOff = pos;
+      pos += propLen;
+
+      const cur = stack[stack.length - 1];
+      if (!cur) continue;
+
+      if (tag === 0x0200 && propLen >= 8) {
+        const yr = dv.getInt32(pOff, true), xr = dv.getInt32(pOff + 4, true);
+        cur.setAttribute("p", `${fmt2(fixedToPt(xr))} ${fmt2(fixedToPt(yr))}`);
+      } else if (tag === 0x0204 && propLen >= 16) {
+        const tr = dv.getInt32(pOff, true), lr = dv.getInt32(pOff + 4, true);
+        const br = dv.getInt32(pOff + 8, true), rr = dv.getInt32(pOff + 12, true);
+        cur.setAttribute("BoundingBox", `${fmt2(fixedToPt(lr))} ${fmt2(fixedToPt(tr))} ${fmt2(fixedToPt(rr))} ${fmt2(fixedToPt(br))}`);
+      } else if (tag === 0x0402 && propLen >= 2) {
+        cur.setAttribute("Element", String(dv.getUint16(pOff, true)));
+      } else if (tag === 0x0600 && propLen >= 2) {
+        const ov = dv.getUint16(pOff, true);
+        const map = { 1: "1", 2: "2", 4: "3", 8: "1.5" };
+        cur.setAttribute("Order", map[ov] || "1");
+      } else if (tag === 0x0601 && propLen >= 2) {
+        const dvVal = dv.getUint16(pOff, true);
+        if (dvVal === 3) cur.setAttribute("Display", "WedgedHashBegin");
+        else if (dvVal === 6) cur.setAttribute("Display", "WedgeBegin");
+      } else if (tag === 0x0604 && propLen >= 4) {
+        cur.setAttribute("B", String(dv.getUint32(pOff, true)));
+      } else if (tag === 0x0605 && propLen >= 4) {
+        cur.setAttribute("E", String(dv.getUint32(pOff, true)));
+      } else if (tag === 0x0700 && propLen >= 2) {
+        const runCount = dv.getUint16(pOff, true);
+        const textOff = 2 + runCount * 10;
+        if (textOff <= propLen) {
+          const rawTxt = bytes.subarray(pOff + textOff, pOff + propLen);
+          const txt = decoderUtf8.decode(rawTxt);
+          const sEl = doc.createElement("s");
+          sEl.setAttribute("font", "3");
+          sEl.setAttribute("size", "10");
+          sEl.textContent = txt;
+          cur.appendChild(sEl);
+        }
+      } else if (tag === 0x0701 && propLen >= 1) {
+        const jv = dv.getInt8(pOff);
+        if (CDX_JUST[String(jv)]) cur.setAttribute("CaptionJustification", CDX_JUST[String(jv)]);
+      } else if (tag === 0x0A00 && propLen >= 2) {
+        const gv = dv.getUint16(pOff, true);
+        if (CDX_GRAPHIC_TYPES[gv]) cur.setAttribute("GraphicType", CDX_GRAPHIC_TYPES[gv]);
+      } else if (tag === 0x0A02 && propLen >= 2) {
+        const av = dv.getUint16(pOff, true);
+        if (CDX_ARROW_TYPES[av]) cur.setAttribute("ArrowType", CDX_ARROW_TYPES[av]);
+      } else if (tag === 0x0A06 && propLen >= 2) {
+        const sv = dv.getUint16(pOff, true);
+        if (CDX_SYMBOL_TYPES[sv]) cur.setAttribute("SymbolType", CDX_SYMBOL_TYPES[sv]);
+      } else if (tag === 0x0A20 && propLen >= 12) {
+        const yr = dv.getInt32(pOff + 4, true), xr = dv.getInt32(pOff + 8, true);
+        cur.setAttribute("Head3D", `${fmt2(fixedToPt(xr))} ${fmt2(fixedToPt(yr))} 0`);
+      } else if (tag === 0x0A21 && propLen >= 12) {
+        const yr = dv.getInt32(pOff + 4, true), xr = dv.getInt32(pOff + 8, true);
+        cur.setAttribute("Tail3D", `${fmt2(fixedToPt(xr))} ${fmt2(fixedToPt(yr))} 0`);
+      }
+    }
+
+    if (!root.getElementsByTagName("page")[0]) {
+      const p = doc.createElement("page");
+      p.setAttribute("id", "1");
+      root.appendChild(p);
+    }
+    return serializeCdxml(doc);
+  }
+
+  global.CdxmlEngine = {
+    makeBBox,
+    parseCdxml,
+    serializeCdxml,
+    setHorizontalArrowGeometry,
+    updateObjectAfterTranslate,
+    setTextCenterJustification,
+    isCdxBinary,
+    cdxBytesToCdxml,
+  };
+})(typeof window !== "undefined" ? window : globalThis);
+
+</script>
+  <script>
+/**
+ * 纯浏览器端 ChemDraw 合成路线检查与对齐引擎（0.01pt 级 ChemDraw 原生 RXN 实测公式 + 双轨列对齐）
+ */
+(function (global) {
+  "use strict";
+
+  const E = global.CdxmlEngine;
+
+  function defaultConfig(overrides) {
+    return Object.assign({
+      item_gap: 15.10,
+      arrow_min_length: 45.30,
+      arrow_text_padding: 15.10,
+      unify_arrow_length: false,
+      cond_gap: 3.78,
+      label_gap: 8.0,
+      track_gap: 20.0,
+      row_gap: 36.0,
+      align_rows_left: true,
+      unify_row_label_y: true,
+      center_text_justification: false,
+      tolerance_pt: 2.0,
+    }, overrides || {});
+  }
+
+  function round2(v) { return Math.round(v * 100) / 100; }
+  function shortText(text, limit = 24) {
+    const t = (text || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean).join(" / ");
+    return t.length <= limit ? t : t.slice(0, limit - 1) + "…";
+  }
+
+  function classifyScheme(objects) {
+    const mols = objects.filter(o => o.kind === "fragment");
+    const hArrows = objects.filter(o => o.kind === "arrow" && (o.arrow_dir === "right" || o.arrow_dir === "left"));
+    const pluses = objects.filter(o => o.kind === "plus");
+    const texts = objects.filter(o => o.kind === "text");
+    const others = objects.filter(o => !mols.includes(o) && !hArrows.includes(o) && !pluses.includes(o) && !texts.includes(o));
+
+    // 1. 对分子按 Y 聚类成主合成路线行
+    const molsSorted = [...mols].sort((a, b) => a.bbox.cy - b.bbox.cy);
+    const molGroups = [];
+    for (const m of molsSorted) {
+      let placed = false;
+      for (const grp of molGroups) {
+        const grpCy = grp.reduce((s, x) => s + x.bbox.cy, 0) / grp.length;
+        const grpMaxH = Math.max(...grp.map(x => x.bbox.height));
+        const thresh = Math.max(65.0, (grpMaxH + m.bbox.height) * 0.72);
+        if (Math.abs(m.bbox.cy - grpCy) <= thresh) {
+          grp.push(m);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) molGroups.push([m]);
+    }
+
+    if (!molGroups.length && hArrows.length) {
+      for (const a of [...hArrows].sort((x, y) => x.bbox.cy - y.bbox.cy)) {
+        let placed = false;
+        for (const grp of molGroups) {
+          const grpCy = grp.reduce((s, x) => s + x.bbox.cy, 0) / grp.length;
+          if (Math.abs(a.bbox.cy - grpCy) <= 35.0) {
+            grp.push(a);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) molGroups.push([a]);
+      }
+    }
+
+    molGroups.sort((a, b) =>
+      (a.reduce((s, x) => s + x.bbox.cy, 0) / a.length) -
+      (b.reduce((s, x) => s + x.bbox.cy, 0) / b.length)
+    );
+
+    const rows = [];
+    const rowMeta = [];
+    molGroups.forEach((grp, idx) => {
+      const cys = grp.map(x => x.bbox.cy).sort((a, b) => a - b);
+      const medCy = cys[Math.floor(cys.length / 2)];
+      const rr = {
+        row_index: idx,
+        mainline: [...grp],
+        cond_above: {},
+        cond_below: {},
+        labels_below: {},
+        track_arrows: {},
+        track_yields: {},
+        track_masses: {},
+        get has_track() {
+          return Object.keys(this.track_arrows).length > 0 || Object.keys(this.track_masses).length > 0;
+        },
+      };
+      for (const m of grp) {
+        m.row_index = idx;
+        m.role = m.kind === "fragment" ? "molecule" : "arrow";
+      }
+      rows.push(rr);
+      rowMeta.push({
+        cy: medCy,
+        top: Math.min(...grp.map(x => x.bbox.top)),
+        bottom: Math.max(...grp.map(x => x.bbox.bottom)),
+        zone_bottom: 1e9,
+      });
+    });
+
+    if (!rows.length) return { rows: [], unattached: [...objects] };
+
+    for (let i = 0; i < rowMeta.length; i++) {
+      rowMeta[i].zone_bottom = i + 1 < rowMeta.length ? rowMeta[i + 1].top - 12.0 : 1e9;
+    }
+
+    // 2. + 号归属
+    for (const p of pluses) {
+      let bestI = 0, bestD = Infinity;
+      for (let i = 0; i < rows.length; i++) {
+        const d = Math.abs(p.bbox.cy - rowMeta[i].cy);
+        if (d < bestD) { bestD = d; bestI = i; }
+      }
+      p.row_index = bestI;
+      p.role = "plus";
+      rows[bestI].mainline.push(p);
+    }
+
+    // 3. 区分主箭头与追踪轨箭头
+    const rowTrackArrowsRaw = rows.map(() => []);
+    for (const arr of hArrows) {
+      if (rows.some(r => r.mainline.includes(arr))) continue;
+      let bestMainI = -1, bestDy = Infinity;
+      for (let i = 0; i < rows.length; i++) {
+        const meta = rowMeta[i];
+        const dy = Math.abs(arr.bbox.cy - meta.cy);
+        const inBand = (meta.top - 12.0) <= arr.bbox.cy && arr.bbox.cy <= (meta.bottom + 12.0);
+        if ((dy <= 42.0 || inBand) && dy < bestDy) {
+          bestDy = dy;
+          bestMainI = i;
+        }
+      }
+      if (bestMainI !== -1) {
+        arr.row_index = bestMainI;
+        arr.role = "arrow";
+        rows[bestMainI].mainline.push(arr);
+      } else {
+        let ownerI = -1;
+        for (let i = 0; i < rows.length; i++) {
+          if (rowMeta[i].cy < arr.bbox.cy && arr.bbox.cy <= rowMeta[i].zone_bottom) ownerI = i;
+        }
+        if (ownerI !== -1) {
+          arr.row_index = ownerI;
+          arr.role = "track_arrow";
+          rowTrackArrowsRaw[ownerI].push(arr);
+        } else {
+          let nearI = 0, nearD = Infinity;
+          for (let i = 0; i < rows.length; i++) {
+            const d = Math.abs(arr.bbox.cy - rowMeta[i].cy);
+            if (d < nearD) { nearD = d; nearI = i; }
+          }
+          arr.row_index = nearI;
+          arr.role = "arrow";
+          rows[nearI].mainline.push(arr);
+        }
+      }
+    }
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      row.mainline.sort((a, b) => a.bbox.left - b.bbox.left);
+      const mainArrows = row.mainline.filter(o => o.kind === "arrow");
+      const tArrows = [...rowTrackArrowsRaw[i]].sort((a, b) => a.bbox.cx - b.bbox.cx);
+      const usedMain = new Set();
+      for (const ta of tArrows) {
+        const cands = mainArrows.filter(ma => !usedMain.has(ma.obj_id));
+        if (!cands.length) break;
+        let bestMa = cands[0], bestDx = Math.abs(ta.bbox.cx - cands[0].bbox.cx);
+        for (const ma of cands) {
+          const dx = Math.abs(ta.bbox.cx - ma.bbox.cx);
+          if (dx < bestDx) { bestDx = dx; bestMa = ma; }
+        }
+        usedMain.add(bestMa.obj_id);
+        ta.attached_to = bestMa.obj_id;
+        row.track_arrows[bestMa.obj_id] = ta;
+      }
+    }
+
+    // 4. 文本归属
+    const unattached = [...others];
+    const allMainArrows = [];
+    const allTrackArrows = [];
+    for (const r of rows) {
+      for (const o of r.mainline) if (o.kind === "arrow") allMainArrows.push([r.row_index, o]);
+      for (const ta of Object.values(r.track_arrows)) allTrackArrows.push([r.row_index, ta]);
+    }
+
+    const remainingTexts = [];
+    for (const txt of texts) {
+      let bestTarget = null;
+      for (const [rIdx, ma] of allMainArrows) {
+        if ((ma.bbox.left - 34.0) <= txt.bbox.cx && txt.bbox.cx <= (ma.bbox.right + 34.0)) {
+          const dy = Math.abs(txt.bbox.cy - ma.bbox.cy);
+          const dx = Math.abs(txt.bbox.cx - ma.bbox.cx);
+          if (dy <= 34.0) {
+            const score = dy + dx * 0.35;
+            if (!bestTarget || score < bestTarget.score) {
+              bestTarget = { kind: "main", rIdx, arr: ma, score };
+            }
+          }
+        }
+      }
+      for (const [rIdx, ta] of allTrackArrows) {
+        if ((ta.bbox.left - 18.0) <= txt.bbox.cx && txt.bbox.cx <= (ta.bbox.right + 18.0)) {
+          const dy = ta.bbox.cy - txt.bbox.cy;
+          const dx = Math.abs(txt.bbox.cx - ta.bbox.cx);
+          if (dy >= 2.0 && dy <= 28.0) {
+            const score = dy + dx * 0.3;
+            if (!bestTarget || score < bestTarget.score) {
+              bestTarget = { kind: "track", rIdx, arr: ta, score };
+            }
+          }
+        }
+      }
+
+      if (bestTarget) {
+        const row = rows[bestTarget.rIdx];
+        txt.row_index = bestTarget.rIdx;
+        txt.attached_to = bestTarget.arr.obj_id;
+        if (bestTarget.kind === "main") {
+          if (txt.bbox.cy < bestTarget.arr.bbox.cy) {
+            txt.role = "cond_above";
+            (row.cond_above[bestTarget.arr.obj_id] ||= []).push(txt);
+          } else {
+            txt.role = "cond_below";
+            (row.cond_below[bestTarget.arr.obj_id] ||= []).push(txt);
+          }
+        } else {
+          txt.role = "track_yield";
+          (row.track_yields[bestTarget.arr.obj_id] ||= []).push(txt);
+        }
+      } else {
+        remainingTexts.push(txt);
+      }
+    }
+
+    for (const txt of remainingTexts) {
+      let ownerI = -1;
+      for (let i = 0; i < rowMeta.length; i++) {
+        if (rowMeta[i].cy <= txt.bbox.cy && txt.bbox.cy <= rowMeta[i].zone_bottom) ownerI = i;
+      }
+      if (ownerI === -1) { txt.role = "title"; unattached.push(txt); continue; }
+      const row = rows[ownerI];
+      const molsInRow = row.mainline.filter(o => o.kind === "fragment");
+      if (!molsInRow.length) { txt.role = "title"; unattached.push(txt); continue; }
+
+      let bestMol = molsInRow[0], bestDx = Math.abs(txt.bbox.cx - molsInRow[0].bbox.cx);
+      for (const m of molsInRow) {
+        const d = Math.abs(txt.bbox.cx - m.bbox.cx);
+        if (d < bestDx) { bestDx = d; bestMol = m; }
+      }
+      if (bestDx > Math.max(55.0, bestMol.bbox.width * 0.9)) {
+        txt.role = "title"; unattached.push(txt); continue;
+      }
+
+      txt.row_index = ownerI;
+      txt.attached_to = bestMol.obj_id;
+
+      const tArrows = Object.values(row.track_arrows);
+      if (tArrows.length) {
+        const minTaY = Math.min(...tArrows.map(ta => ta.bbox.cy));
+        const maxTaY = Math.max(...tArrows.map(ta => ta.bbox.cy));
+        if ((minTaY - 28.0) <= txt.bbox.cy && txt.bbox.cy <= (maxTaY + 28.0)) {
+          const prev = row.track_masses[bestMol.obj_id];
+          if (!prev) {
+            txt.role = "track_mass";
+            row.track_masses[bestMol.obj_id] = txt;
+          } else if (txt.bbox.cy < prev.bbox.cy) {
+            prev.role = "label_below";
+            (row.labels_below[bestMol.obj_id] ||= []).push(prev);
+            txt.role = "track_mass";
+            row.track_masses[bestMol.obj_id] = txt;
+          } else {
+            txt.role = "label_below";
+            (row.labels_below[bestMol.obj_id] ||= []).push(txt);
+          }
+          continue;
+        }
+      }
+      txt.role = "label_below";
+      (row.labels_below[bestMol.obj_id] ||= []).push(txt);
+    }
+
+    for (const row of rows) {
+      for (const dict of [row.cond_above, row.cond_below, row.labels_below, row.track_yields]) {
+        for (const k of Object.keys(dict)) dict[k].sort((a, b) => a.bbox.top - b.bbox.top);
+      }
+    }
+
+    return { rows, unattached };
+  }
+
+  function inspectScheme(objects, rows, cfg) {
+    const issues = [];
+    const tol = cfg.tolerance_pt;
+    const allArrowLengths = [];
+
+    for (const row of rows) {
+      const rNum = row.row_index + 1;
+      if (!row.mainline.length) continue;
+
+      const cys = row.mainline.map(o => o.bbox.cy).sort((a, b) => a - b);
+      const medCy = cys[Math.floor(cys.length / 2)];
+      const offY = row.mainline.filter(o => Math.abs(o.bbox.cy - medCy) > tol);
+      if (offY.length) {
+        const maxDev = Math.max(...offY.map(o => Math.abs(o.bbox.cy - medCy)));
+        issues.push({
+          severity: maxDev > 4 ? "error" : "warn",
+          category: "水平中线未对齐",
+          message: `第 ${rNum} 行有 ${offY.length} 个主干元素（分子/箭头/+号）偏离水平中线，最大偏差 ${maxDev.toFixed(1)} pt。`,
+          object_ids: offY.map(o => o.obj_id),
+          deviation_pt: round2(maxDev),
+        });
+      }
+
+      const gaps = [];
+      const badGapIds = [];
+      for (let i = 0; i < row.mainline.length - 1; i++) {
+        const a = row.mainline[i], b = row.mainline[i + 1];
+        const gap = b.bbox.left - a.bbox.right;
+        gaps.push(gap);
+        if (gap < 5 || gap > 34) badGapIds.push(a.obj_id, b.obj_id);
+      }
+      if (gaps.length >= 2) {
+        const spread = Math.max(...gaps) - Math.min(...gaps);
+        if (spread > Math.max(4, tol * 2)) {
+          issues.push({
+            severity: "warn",
+            category: "水平间距不均",
+            message: `第 ${rNum} 行相邻元素间距不统一（最小 ${Math.min(...gaps).toFixed(1)} pt，最大 ${Math.max(...gaps).toFixed(1)} pt，差值 ${spread.toFixed(1)} pt）。`,
+            object_ids: [...new Set(badGapIds.length ? badGapIds : row.mainline.map(o => o.obj_id))],
+            deviation_pt: round2(spread),
+          });
+        }
+      }
+
+      for (const obj of row.mainline) {
+        if (obj.kind !== "arrow") continue;
+        const arrLen = obj.bbox.width;
+        allArrowLengths.push([obj.obj_id, arrLen]);
+
+        if (obj.arrow_tail && obj.arrow_head) {
+          const tilt = Math.abs(obj.arrow_tail[1] - obj.arrow_head[1]);
+          if (tilt > 0.6) {
+            issues.push({
+              severity: "error",
+              category: "反应箭头倾斜",
+              message: `第 ${rNum} 行箭头（ID:${obj.obj_id}）不水平，两端高度差 ${tilt.toFixed(1)} pt。`,
+              object_ids: [obj.obj_id],
+              deviation_pt: round2(tilt),
+            });
+          }
+        }
+
+        const conds = [...(row.cond_above[obj.obj_id] || []), ...(row.cond_below[obj.obj_id] || [])];
+        for (const cond of conds) {
+          const dx = Math.abs(cond.bbox.cx - obj.bbox.cx);
+          if (dx > tol) {
+            const posName = cond.role === "cond_above" ? "上方" : "下方";
+            issues.push({
+              severity: "warn",
+              category: "反应条件未居中",
+              message: `第 ${rNum} 行箭头${posName}条件“${shortText(cond.text)}”偏离箭头中心 ${dx.toFixed(1)} pt。`,
+              object_ids: [cond.obj_id, obj.obj_id],
+              deviation_pt: round2(dx),
+            });
+          }
+          if (cond.bbox.width > arrLen - 2.0) {
+            issues.push({
+              severity: "warn",
+              category: "箭头短于反应条件",
+              message: `第 ${rNum} 行条件“${shortText(cond.text)}”宽 ${cond.bbox.width.toFixed(1)} pt，但箭头仅长 ${arrLen.toFixed(1)} pt。`,
+              object_ids: [cond.obj_id, obj.obj_id],
+              deviation_pt: round2(Math.max(0, cond.bbox.width - arrLen)),
+            });
+          }
+        }
+      }
+
+      if (row.has_track) {
+        const trackItems = [...Object.values(row.track_arrows), ...Object.values(row.track_masses)];
+        if (trackItems.length >= 2) {
+          const tCys = trackItems.map(x => x.bbox.cy);
+          const tSpread = Math.max(...tCys) - Math.min(...tCys);
+          if (tSpread > tol) {
+            issues.push({
+              severity: tSpread > 6 ? "error" : "warn",
+              category: "投料/产率追踪行高低错位",
+              message: `第 ${rNum} 行下方的投料量/产率追踪行不在同一水平线上，高低差 ${tSpread.toFixed(1)} pt。`,
+              object_ids: trackItems.map(x => x.obj_id),
+              deviation_pt: round2(tSpread),
+            });
+          }
+        }
+        const molMap = Object.fromEntries(row.mainline.filter(o => o.kind === "fragment").map(o => [o.obj_id, o]));
+        const arrMap = Object.fromEntries(row.mainline.filter(o => o.kind === "arrow").map(o => [o.obj_id, o]));
+        const colOffIds = [];
+        let maxColDx = 0;
+        for (const [mid, mtxt] of Object.entries(row.track_masses)) {
+          if (molMap[mid]) {
+            const dx = Math.abs(mtxt.bbox.cx - molMap[mid].bbox.cx);
+            if (dx > tol * 2) { colOffIds.push(mtxt.obj_id); maxColDx = Math.max(maxColDx, dx); }
+          }
+        }
+        for (const [aid, tarr] of Object.entries(row.track_arrows)) {
+          if (arrMap[aid]) {
+            const dx = Math.abs(tarr.bbox.cx - arrMap[aid].bbox.cx);
+            if (dx > tol * 2) { colOffIds.push(tarr.obj_id); maxColDx = Math.max(maxColDx, dx); }
+          }
+        }
+        if (colOffIds.length) {
+          issues.push({
+            severity: "warn",
+            category: "追踪行与主路线列错位",
+            message: `第 ${rNum} 行下方追踪轨有 ${colOffIds.length} 处未与正上方分子/箭头中心对齐，最大水平偏差 ${maxColDx.toFixed(1)} pt。`,
+            object_ids: colOffIds,
+            deviation_pt: round2(maxColDx),
+          });
+        }
+      }
+
+      const labelTops = [], labelIds = [];
+      for (const obj of row.mainline) {
+        if (obj.kind !== "fragment") continue;
+        const lbs = row.labels_below[obj.obj_id] || [];
+        for (const lb of lbs) {
+          const dx = Math.abs(lb.bbox.cx - obj.bbox.cx);
+          if (dx > tol) {
+            issues.push({
+              severity: "warn",
+              category: "化合物编号未居中",
+              message: `第 ${rNum} 行编号“${shortText(lb.text)}”偏离分子中心 ${dx.toFixed(1)} pt。`,
+              object_ids: [lb.obj_id, obj.obj_id],
+              deviation_pt: round2(dx),
+            });
+          }
+        }
+        if (lbs.length) { labelTops.push(lbs[0].bbox.top); labelIds.push(lbs[0].obj_id); }
+      }
+      if (labelTops.length >= 2) {
+        const spread = Math.max(...labelTops) - Math.min(...labelTops);
+        if (spread > tol) {
+          issues.push({
+            severity: "warn",
+            category: "同行编号高低不一",
+            message: `第 ${rNum} 行各化合物编号不在同一水平线上，高低差 ${spread.toFixed(1)} pt。`,
+            object_ids: labelIds,
+            deviation_pt: round2(spread),
+          });
+        }
+      }
+    }
+
+    if (cfg.unify_arrow_length && allArrowLengths.length >= 2) {
+      const lens = allArrowLengths.map(x => x[1]);
+      const spread = Math.max(...lens) - Math.min(...lens);
+      if (spread > 3) {
+        issues.push({
+          severity: "warn",
+          category: "箭头长度不统一",
+          message: `全图 ${allArrowLengths.length} 个反应箭头长度不一致（最短 ${Math.min(...lens).toFixed(1)} pt，最长 ${Math.max(...lens).toFixed(1)} pt）。`,
+          object_ids: allArrowLengths.map(x => x[0]),
+          deviation_pt: round2(spread),
+        });
+      }
+    }
+
+    if (cfg.align_rows_left && rows.length >= 2) {
+      const lefts = rows.filter(r => r.mainline.length).map(r => r.mainline[0].bbox.left);
+      if (lefts.length >= 2) {
+        const spread = Math.max(...lefts) - Math.min(...lefts);
+        if (spread > tol) {
+          issues.push({
+            severity: "warn",
+            category: "多行左侧未对齐",
+            message: `共 ${rows.length} 行反应路线，各行起点左边界未对齐，最大错位 ${spread.toFixed(1)} pt。`,
+            object_ids: rows.filter(r => r.mainline.length).map(r => r.mainline[0].obj_id),
+            deviation_pt: round2(spread),
+          });
+        }
+      }
+    }
+
+    return issues;
+  }
+
+  function alignScheme(objects, rows, cfg) {
+    if (!rows.length) return { rows: 0, moved_objects: 0 };
+    let movedCount = 0;
+
+    const arrowTargetLen = {};
+    for (const row of rows) {
+      for (const obj of row.mainline) {
+        if (obj.kind !== "arrow") continue;
+        const conds = [...(row.cond_above[obj.obj_id] || []), ...(row.cond_below[obj.obj_id] || [])];
+        const maxCondW = conds.length ? Math.max(...conds.map(c => c.bbox.width)) : 0;
+        arrowTargetLen[obj.obj_id] = Math.max(cfg.arrow_min_length, maxCondW + 2.0 * cfg.arrow_text_padding);
+      }
+    }
+    if (cfg.unify_arrow_length && Object.keys(arrowTargetLen).length) {
+      const gLen = Math.max(...Object.values(arrowTargetLen));
+      for (const k of Object.keys(arrowTargetLen)) arrowTargetLen[k] = gLen;
+    }
+
+    const baseLeft = Math.max(40.0, Math.min(...rows.filter(r => r.mainline.length).map(r => r.mainline[0].bbox.left)));
+    let prevRowBottom = null;
+
+    for (const row of rows) {
+      if (!row.mainline.length) continue;
+
+      const maxMainHalfH = Math.max(...row.mainline.map(o => o.bbox.height / 2));
+      let maxAboveH = 0;
+      for (const conds of Object.values(row.cond_above)) {
+        const h = conds.reduce((s, c) => s + c.bbox.height, 0) + Math.max(0, conds.length - 1) * 3 + cfg.cond_gap + 3;
+        maxAboveH = Math.max(maxAboveH, h);
+      }
+      const rowTopClearance = Math.max(maxMainHalfH, maxAboveH);
+
+      let targetCy;
+      if (prevRowBottom === null) {
+        const cys = row.mainline.map(o => o.bbox.cy).sort((a, b) => a - b);
+        const origCy = cys[Math.floor(cys.length / 2)];
+        targetCy = Math.max(origCy, 40.0 + rowTopClearance);
+      } else {
+        targetCy = prevRowBottom + cfg.row_gap + rowTopClearance;
+      }
+
+      let curX = cfg.align_rows_left ? baseLeft : row.mainline[0].bbox.left;
+      for (const obj of row.mainline) {
+        if (obj.kind === "arrow") {
+          const tLen = arrowTargetLen[obj.obj_id] ?? cfg.arrow_min_length;
+          const oldBb = obj.bbox;
+          E.setHorizontalArrowGeometry(obj, curX, curX + tLen, targetCy);
+          if (Math.abs(oldBb.left - obj.bbox.left) > 0.2 || Math.abs(oldBb.cy - obj.bbox.cy) > 0.2 || Math.abs(oldBb.width - obj.bbox.width) > 0.2) {
+            movedCount++;
+          }
+          curX += tLen + cfg.item_gap;
+        } else {
+          const dx = curX - obj.bbox.left;
+          const dy = targetCy - obj.bbox.cy;
+          if (Math.abs(dx) > 0.2 || Math.abs(dy) > 0.2) {
+            E.updateObjectAfterTranslate(obj, dx, dy);
+            movedCount++;
+          }
+          curX += obj.bbox.width + cfg.item_gap;
+        }
+      }
+
+      let rowMainBottom = Math.max(...row.mainline.map(o => o.bbox.bottom));
+
+      for (const obj of row.mainline) {
+        if (obj.kind !== "arrow") continue;
+        const arrCx = obj.bbox.cx;
+        const arrLineY = obj.arrow_tail ? obj.arrow_tail[1] : obj.bbox.cy;
+
+        const aboveList = row.cond_above[obj.obj_id] || [];
+        let curBottom = (arrLineY - 2.25) - cfg.cond_gap;
+        for (let i = aboveList.length - 1; i >= 0; i--) {
+          const cond = aboveList[i];
+          const dx = arrCx - cond.bbox.cx;
+          const dy = curBottom - cond.bbox.bottom;
+          if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+            E.updateObjectAfterTranslate(cond, dx, dy);
+            movedCount++;
+          }
+          if (cfg.center_text_justification) E.setTextCenterJustification(cond.element, cond.bbox);
+          curBottom = cond.bbox.top - 3.0;
+        }
+
+        const belowList = row.cond_below[obj.obj_id] || [];
+        let curTop = (arrLineY + 1.50) + cfg.cond_gap;
+        for (const cond of belowList) {
+          const dx = arrCx - cond.bbox.cx;
+          const dy = curTop - cond.bbox.top;
+          if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+            E.updateObjectAfterTranslate(cond, dx, dy);
+            movedCount++;
+          }
+          if (cfg.center_text_justification) E.setTextCenterJustification(cond.element, cond.bbox);
+          curTop = cond.bbox.bottom + 3.0;
+          rowMainBottom = Math.max(rowMainBottom, cond.bbox.bottom);
+        }
+      }
+
+      let rowBottom = rowMainBottom;
+
+      if (row.has_track) {
+        let maxYieldH = 0;
+        for (const ylist of Object.values(row.track_yields)) {
+          const yh = ylist.reduce((s, y) => s + y.bbox.height, 0) + cfg.cond_gap + 3.0;
+          maxYieldH = Math.max(maxYieldH, yh);
+        }
+        const trackCy = rowMainBottom + Math.max(cfg.track_gap, maxYieldH + 6.0);
+
+        for (const mainArr of row.mainline.filter(o => o.kind === "arrow")) {
+          const ta = row.track_arrows[mainArr.obj_id];
+          if (!ta) continue;
+          const inset = Math.min(3.0, mainArr.bbox.width * 0.05);
+          const oldBb = ta.bbox;
+          E.setHorizontalArrowGeometry(ta, mainArr.bbox.left + inset, mainArr.bbox.right - inset, trackCy);
+          if (Math.abs(oldBb.left - ta.bbox.left) > 0.2 || Math.abs(oldBb.cy - ta.bbox.cy) > 0.2 || Math.abs(oldBb.width - ta.bbox.width) > 0.2) {
+            movedCount++;
+          }
+          rowBottom = Math.max(rowBottom, ta.bbox.bottom);
+
+          const ylist = row.track_yields[ta.obj_id] || [];
+          let curYb = (trackCy - 2.25) - cfg.cond_gap;
+          for (let i = ylist.length - 1; i >= 0; i--) {
+            const ytxt = ylist[i];
+            const dx = ta.bbox.cx - ytxt.bbox.cx;
+            const dy = curYb - ytxt.bbox.bottom;
+            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+              E.updateObjectAfterTranslate(ytxt, dx, dy);
+              movedCount++;
+            }
+            if (cfg.center_text_justification) E.setTextCenterJustification(ytxt.element, ytxt.bbox);
+            curYb = ytxt.bbox.top - 2.5;
+          }
+        }
+
+        for (const mol of row.mainline.filter(o => o.kind === "fragment")) {
+          const mtxt = row.track_masses[mol.obj_id];
+          if (!mtxt) continue;
+          const dx = mol.bbox.cx - mtxt.bbox.cx;
+          const dy = trackCy - mtxt.bbox.cy;
+          if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+            E.updateObjectAfterTranslate(mtxt, dx, dy);
+            movedCount++;
+          }
+          if (cfg.center_text_justification) E.setTextCenterJustification(mtxt.element, mtxt.bbox);
+          rowBottom = Math.max(rowBottom, mtxt.bbox.bottom);
+        }
+      }
+
+      const molsInRow = row.mainline.filter(o => o.kind === "fragment");
+      const baseLabelY = rowBottom + (row.has_track ? 5.0 : cfg.label_gap);
+      for (const mol of molsInRow) {
+        const lbs = row.labels_below[mol.obj_id] || [];
+        if (!lbs.length) continue;
+        let curTop = (cfg.unify_row_label_y || row.has_track) ? baseLabelY : (mol.bbox.bottom + cfg.label_gap);
+        for (const lb of lbs) {
+          const dx = mol.bbox.cx - lb.bbox.cx;
+          const dy = curTop - lb.bbox.top;
+          if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+            E.updateObjectAfterTranslate(lb, dx, dy);
+            movedCount++;
+          }
+          if (cfg.center_text_justification) E.setTextCenterJustification(lb.element, lb.bbox);
+          curTop = lb.bbox.bottom + 2.5;
+          rowBottom = Math.max(rowBottom, lb.bbox.bottom);
+        }
+      }
+
+      prevRowBottom = rowBottom;
+    }
+
+    return { rows: rows.length, moved_objects: movedCount };
+  }
+
+  function serializeSceneForPreview(objects, rows) {
+    if (!objects.length) {
+      return { viewBox: { x: 0, y: 0, w: 400, h: 200 }, objects: [], arrows: [], rows: 0 };
+    }
+    const minX = Math.min(...objects.map(o => o.bbox.left));
+    const minY = Math.min(...objects.map(o => o.bbox.top));
+    const maxX = Math.max(...objects.map(o => o.bbox.right));
+    const maxY = Math.max(...objects.map(o => o.bbox.bottom));
+    const pad = 24;
+
+    return {
+      viewBox: {
+        x: round2(minX - pad),
+        y: round2(minY - pad),
+        w: round2(Math.max(120, (maxX - minX) + pad * 2)),
+        h: round2(Math.max(80, (maxY - minY) + pad * 2)),
+      },
+      objects: objects.map(o => ({
+        id: o.obj_id,
+        kind: o.kind,
+        role: o.role,
+        row: o.row_index,
+        attached_to: o.attached_to,
+        bbox: o.bbox.toDict(),
+        text: o.text,
+        arrow_tail: o.arrow_tail ? [...o.arrow_tail] : null,
+        arrow_head: o.arrow_head ? [...o.arrow_head] : null,
+        atoms: o.atoms.map(a => ({ ...a })),
+        bonds: o.bonds.map(b => ({ ...b })),
+      })),
+      rows: rows.length,
+    };
+  }
+
+  function analyzeAndAlign(cdxmlText, cfgOverrides) {
+    const cfg = defaultConfig(cfgOverrides);
+
+    const parsedBefore = E.parseCdxml(cdxmlText);
+    const { rows: rowsBefore } = classifyScheme(parsedBefore.objects);
+    const issuesBefore = inspectScheme(parsedBefore.objects, rowsBefore, cfg);
+    const sceneBefore = serializeSceneForPreview(parsedBefore.objects, rowsBefore);
+
+    const parsedAfter = E.parseCdxml(cdxmlText);
+    const { rows: rowsAfter } = classifyScheme(parsedAfter.objects);
+    const stats = alignScheme(parsedAfter.objects, rowsAfter, cfg);
+    const issuesAfter = inspectScheme(parsedAfter.objects, rowsAfter, cfg);
+    const sceneAfter = serializeSceneForPreview(parsedAfter.objects, rowsAfter);
+    const alignedCdxml = E.serializeCdxml(parsedAfter.doc);
+
+    return {
+      issues_before: issuesBefore,
+      issues_after: issuesAfter,
+      scene_before: sceneBefore,
+      scene_after: sceneAfter,
+      stats,
+      aligned_cdxml: alignedCdxml,
+    };
+  }
+
+  global.SchemeAligner = {
+    defaultConfig,
+    analyzeAndAlign,
+  };
+})(typeof window !== "undefined" ? window : globalThis);
+
+</script>
+  <script>
+/**
+ * 纯浏览器端 PPTX 逐页扫描、OLE2 ChemDraw 提取与 ZIP 打包模块（零外部依赖）
+ * 使用浏览器原生 DecompressionStream("deflate-raw") 解压 .pptx，所有处理 100% 在本地内存完成。
+ */
+(function (global) {
+  "use strict";
+
+  const E = global.CdxmlEngine;
+  const A = global.SchemeAligner;
+
+  const OLE2_MAGIC = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+  const CDX_MAGIC_BYTES = [0x56, 0x6A, 0x43, 0x44, 0x30, 0x31, 0x30, 0x30]; // "VjCD0100"
+
+  function indexOfBytes(haystack, needle) {
+    outer: for (let i = 0; i <= haystack.length - needle.length; i++) {
+      for (let j = 0; j < needle.length; j++) {
+        if (haystack[i + j] !== needle[j]) continue outer;
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  function startsWithBytes(buf, prefix) {
+    if (!buf || buf.length < prefix.length) return false;
+    for (let i = 0; i < prefix.length; i++) if (buf[i] !== prefix[i]) return false;
+    return true;
+  }
+
+  // ==================== 极简原生 ZIP 读取器（支持 Stored + Deflate） ====================
+  async function inflateRaw(compressed) {
+    if (typeof DecompressionStream === "undefined") {
+      throw new Error("当前浏览器不支持原生 DecompressionStream，请升级至新版 Chrome / Edge / Safari / Firefox。");
+    }
+    const ds = new DecompressionStream("deflate-raw");
+    const writer = ds.writable.getWriter();
+    writer.write(compressed);
+    writer.close();
+    const out = await new Response(ds.readable).arrayBuffer();
+    return new Uint8Array(out);
+  }
+
+  async function readZipEntries(zipBytes) {
+    const dv = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+    // 查找 End of Central Directory (0x06054b50)
+    let eocdOff = -1;
+    const minOff = Math.max(0, zipBytes.length - 65557);
+    for (let i = zipBytes.length - 22; i >= minOff; i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) { eocdOff = i; break; }
+    }
+    if (eocdOff === -1) throw new Error("上传的文件不是有效的 .pptx（ZIP 格式）文件。");
+
+    const cdEntries = dv.getUint16(eocdOff + 10, true);
+    const cdOffset = dv.getUint32(eocdOff + 16, true);
+    const dec = new TextDecoder("utf-8");
+
+    const entries = new Map();
+    let pos = cdOffset;
+    for (let i = 0; i < cdEntries; i++) {
+      if (pos + 46 > zipBytes.length || dv.getUint32(pos, true) !== 0x02014b50) break;
+      const method = dv.getUint16(pos + 10, true);
+      const compSize = dv.getUint32(pos + 20, true);
+      const nameLen = dv.getUint16(pos + 28, true);
+      const extraLen = dv.getUint16(pos + 30, true);
+      const commentLen = dv.getUint16(pos + 32, true);
+      const localOff = dv.getUint32(pos + 42, true);
+      const name = dec.decode(zipBytes.subarray(pos + 46, pos + 46 + nameLen));
+      pos += 46 + nameLen + extraLen + commentLen;
+
+      entries.set(name, { method, compSize, localOff });
+    }
+
+    async function readEntry(name) {
+      const meta = entries.get(name);
+      if (!meta) return null;
+      const lOff = meta.localOff;
+      if (dv.getUint32(lOff, true) !== 0x04034b50) throw new Error(`ZIP 条目损坏: ${name}`);
+      const lNameLen = dv.getUint16(lOff + 26, true);
+      const lExtraLen = dv.getUint16(lOff + 28, true);
+      const dataStart = lOff + 30 + lNameLen + lExtraLen;
+      const slice = zipBytes.subarray(dataStart, dataStart + meta.compSize);
+      if (meta.method === 0) return slice;
+      if (meta.method === 8) return await inflateRaw(slice);
+      throw new Error(`不支持的 ZIP 压缩方式 (${meta.method}): ${name}`);
+    }
+
+    return { names: [...entries.keys()], has: n => entries.has(n), readEntry };
+  }
+
+  // ==================== 极简原生 ZIP 打包器（Stored + 标准 CRC32） ====================
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      t[i] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+
+  function createZipBlob(files) {
+    // files: Array<{ name: string, data: Uint8Array }>
+    const enc = new TextEncoder();
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    for (const f of files) {
+      const nameBytes = enc.encode(f.name);
+      const data = f.data;
+      const crc = crc32(data);
+
+      const lh = new Uint8Array(30 + nameBytes.length);
+      const ldv = new DataView(lh.buffer);
+      ldv.setUint32(0, 0x04034b50, true);
+      ldv.setUint16(4, 20, true);
+      ldv.setUint16(6, 0x0800, true); // UTF-8 filename flag
+      ldv.setUint16(8, 0, true);      // Stored
+      ldv.setUint32(14, crc, true);
+      ldv.setUint32(18, data.length, true);
+      ldv.setUint32(22, data.length, true);
+      ldv.setUint16(26, nameBytes.length, true);
+      lh.set(nameBytes, 30);
+      localParts.push(lh, data);
+
+      const ch = new Uint8Array(46 + nameBytes.length);
+      const cdv = new DataView(ch.buffer);
+      cdv.setUint32(0, 0x02014b50, true);
+      cdv.setUint16(4, 20, true);
+      cdv.setUint16(6, 20, true);
+      cdv.setUint16(8, 0x0800, true);
+      cdv.setUint16(10, 0, true);
+      cdv.setUint32(16, crc, true);
+      cdv.setUint32(20, data.length, true);
+      cdv.setUint32(24, data.length, true);
+      cdv.setUint16(28, nameBytes.length, true);
+      cdv.setUint32(42, offset, true);
+      ch.set(nameBytes, 46);
+      centralParts.push(ch);
+
+      offset += lh.length + data.length;
+    }
+
+    const cdSize = centralParts.reduce((s, p) => s + p.length, 0);
+    const eocd = new Uint8Array(22);
+    const edv = new DataView(eocd.buffer);
+    edv.setUint32(0, 0x06054b50, true);
+    edv.setUint16(8, files.length, true);
+    edv.setUint16(10, files.length, true);
+    edv.setUint32(12, cdSize, true);
+    edv.setUint32(16, offset, true);
+
+    return new Blob([...localParts, ...centralParts, eocd], { type: "application/zip" });
+  }
+
+  // ==================== OLE2 CFBF 流解析器 ====================
+  function parseOle2Streams(data) {
+    const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const sectorSize = 1 << dv.getUint16(30, true);
+    const miniSectorSize = 1 << dv.getUint16(32, true);
+    const firstDirSec = dv.getUint32(48, true);
+    const miniCutoff = dv.getUint32(56, true);
+    const firstMiniFatSec = dv.getUint32(60, true);
+
+    const secOff = s => (s + 1) * sectorSize;
+    const fat = [];
+    const perSec = sectorSize / 4;
+    for (let i = 0; i < 109; i++) {
+      const fs = dv.getUint32(76 + i * 4, true);
+      if (fs >= 0xFFFFFFFC) continue;
+      const off = secOff(fs);
+      if (off + sectorSize <= data.length) {
+        for (let k = 0; k < perSec; k++) fat.push(dv.getUint32(off + k * 4, true));
+      }
+    }
+
+    function readChain(startSec, maxLen) {
+      const chunks = [];
+      let total = 0, cur = startSec;
+      const visited = new Set();
+      while (cur < 0xFFFFFFFC && !visited.has(cur)) {
+        visited.add(cur);
+        const off = secOff(cur);
+        if (off + sectorSize > data.length) break;
+        const c = data.subarray(off, off + sectorSize);
+        chunks.push(c);
+        total += c.length;
+        if (maxLen != null && total >= maxLen) break;
+        cur = cur < fat.length ? fat[cur] : 0xFFFFFFFE;
+      }
+      const finalLen = maxLen != null ? Math.min(total, maxLen) : total;
+      const out = new Uint8Array(finalLen);
+      let p = 0;
+      for (const c of chunks) {
+        const take = Math.min(c.length, finalLen - p);
+        out.set(c.subarray(0, take), p);
+        p += take;
+        if (p >= finalLen) break;
+      }
+      return out;
+    }
+
+    const dirBytes = readChain(firstDirSec, null);
+    const dirDv = new DataView(dirBytes.buffer, dirBytes.byteOffset, dirBytes.byteLength);
+    const entries = [];
+    for (let off = 0; off + 128 <= dirBytes.length; off += 128) {
+      const nameLen = dirDv.getUint16(off + 64, true);
+      const objType = dirBytes[off + 66];
+      const startSec = dirDv.getUint32(off + 116, true);
+      const streamSize = dirDv.getUint32(off + 120, true);
+      if (objType === 0 || nameLen < 2 || nameLen > 64) continue;
+      let name = "";
+      for (let i = 0; i < nameLen - 2; i += 2) name += String.fromCharCode(dirDv.getUint16(off + i, true));
+      entries.push({ name, objType, startSec, streamSize });
+    }
+
+    let miniStream = new Uint8Array(0);
+    const minifat = [];
+    const rootEntry = entries.find(e => e.objType === 5);
+    if (rootEntry) miniStream = readChain(rootEntry.startSec, rootEntry.streamSize);
+    if (firstMiniFatSec < 0xFFFFFFFC && miniStream.length) {
+      const mf = readChain(firstMiniFatSec, null);
+      const mfdv = new DataView(mf.buffer, mf.byteOffset, mf.byteLength);
+      for (let i = 0; i + 4 <= mf.length; i += 4) minifat.push(mfdv.getUint32(i, true));
+    }
+
+    function readMiniChain(startSec, size) {
+      const out = new Uint8Array(size);
+      let p = 0, cur = startSec;
+      const visited = new Set();
+      while (cur < 0xFFFFFFFC && !visited.has(cur) && p < size) {
+        visited.add(cur);
+        const off = cur * miniSectorSize;
+        if (off + miniSectorSize > miniStream.length) break;
+        const take = Math.min(miniSectorSize, size - p);
+        out.set(miniStream.subarray(off, off + take), p);
+        p += take;
+        cur = cur < minifat.length ? minifat[cur] : 0xFFFFFFFE;
+      }
+      return out;
+    }
+
+    const streams = [];
+    for (const e of entries) {
+      if (e.objType !== 2 || e.streamSize === 0) continue;
+      const content = (e.streamSize < miniCutoff && miniStream.length && minifat.length)
+        ? readMiniChain(e.startSec, e.streamSize)
+        : readChain(e.startSec, e.streamSize);
+      streams.push({ name: e.name, content });
+    }
+    return streams;
+  }
+
+  function extractCdxFromOle2(data) {
+    if (E.isCdxBinary(data)) return data;
+    if (data.length >= 512 && startsWithBytes(data, OLE2_MAGIC)) {
+      try {
+        const streams = parseOle2Streams(data);
+        for (const s of streams) {
+          const idx = indexOfBytes(s.content, CDX_MAGIC_BYTES);
+          if (idx !== -1) return s.content.subarray(idx);
+        }
+      } catch (_) {}
+    }
+    const idx = indexOfBytes(data, CDX_MAGIC_BYTES);
+    return idx !== -1 ? data.subarray(idx) : null;
+  }
+
+  function extractSlideTitle(xmlStr) {
+    try {
+      const doc = new DOMParser().parseFromString(xmlStr, "application/xml");
+      const all = doc.getElementsByTagName("*");
+      const texts = [];
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].localName === "t" && all[i].textContent) {
+          const t = all[i].textContent.trim();
+          if (t) {
+            texts.push(t);
+            if (texts.join(" ").length >= 36) break;
+          }
+        }
+      }
+      const title = texts.join(" ").trim();
+      return title.length > 40 ? title.slice(0, 40) + "…" : title;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function resolveRelTarget(slidePath, target) {
+    const baseParts = slidePath.split("/").slice(0, -1);
+    const tParts = target.replace(/\\/g, "/").split("/");
+    for (const part of tParts) {
+      if (!part || part === ".") continue;
+      if (part === "..") baseParts.pop();
+      else baseParts.push(part);
+    }
+    return baseParts.join("/");
+  }
+
+  async function scanPptxBytes(pptxBytes, cfgOverrides) {
+    const zip = await readZipEntries(pptxBytes);
+    const dec = new TextDecoder("utf-8");
+
+    const slideFiles = zip.names
+      .filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
+      .sort((a, b) => Number(a.match(/slide(\d+)\.xml$/)[1]) - Number(b.match(/slide(\d+)\.xml$/)[1]));
+
+    const items = [];
+    let skippedOle = 0;
+
+    for (const slidePath of slideFiles) {
+      const slideNum = Number(slidePath.match(/slide(\d+)\.xml$/)[1]);
+      const slideXmlBytes = await zip.readEntry(slidePath);
+      const slideTitle = extractSlideTitle(dec.decode(slideXmlBytes));
+
+      const relsPath = `ppt/slides/_rels/slide${slideNum}.xml.rels`;
+      if (!zip.has(relsPath)) continue;
+
+      const relsBytes = await zip.readEntry(relsPath);
+      const relsDoc = new DOMParser().parseFromString(dec.decode(relsBytes), "application/xml");
+      const relNodes = relsDoc.getElementsByTagName("Relationship");
+
+      const oleTargets = [];
+      for (let i = 0; i < relNodes.length; i++) {
+        const rtype = (relNodes[i].getAttribute("Type") || "").toLowerCase();
+        const target = relNodes[i].getAttribute("Target") || "";
+        if (rtype.includes("oleobject") || target.toLowerCase().includes("embeddings/")) {
+          const resolved = resolveRelTarget(slidePath, target);
+          if (zip.has(resolved) && !oleTargets.includes(resolved)) oleTargets.push(resolved);
+        }
+      }
+
+      let schemeIdx = 0;
+      for (const embPath of oleTargets) {
+        const embBytes = await zip.readEntry(embPath);
+        const cdxBytes = extractCdxFromOle2(embBytes);
+        if (!cdxBytes) { skippedOle++; continue; }
+
+        schemeIdx++;
+        const padSlide = String(slideNum).padStart(2, "0");
+        const itemId = `slide${padSlide}_scheme${schemeIdx}`;
+        const exportName = `Slide${padSlide}_路线${schemeIdx}_aligned.cdxml`;
+        const embName = embPath.split("/").pop();
+
+        try {
+          const cdxmlText = E.cdxBytesToCdxml(cdxBytes);
+          const result = A.analyzeAndAlign(cdxmlText, cfgOverrides);
+          items.push({
+            item_id: itemId,
+            slide_num: slideNum,
+            slide_title: slideTitle,
+            scheme_index: schemeIdx,
+            embedding_name: embName,
+            export_filename: exportName,
+            status: "ok",
+            issues_before_count: result.issues_before.length,
+            issues_after_count: result.issues_after.length,
+            source_cdxml: cdxmlText,
+            result,
+          });
+        } catch (err) {
+          items.push({
+            item_id: itemId,
+            slide_num: slideNum,
+            slide_title: slideTitle,
+            scheme_index: schemeIdx,
+            embedding_name: embName,
+            export_filename: exportName,
+            status: "error",
+            error: String(err.message || err),
+            issues_before_count: 0,
+            issues_after_count: 0,
+          });
+        }
+      }
+    }
+
+    return {
+      total_slides: slideFiles.length,
+      total_schemes: items.length,
+      problem_schemes: items.filter(it => (it.issues_before_count || 0) > 0).length,
+      total_issues_before: items.reduce((s, it) => s + (it.issues_before_count || 0), 0),
+      total_issues_after: items.reduce((s, it) => s + (it.issues_after_count || 0), 0),
+      skipped_non_chemdraw_ole: skippedOle,
+      items,
+    };
+  }
+
+  function buildAlignedZipBlob(items) {
+    const enc = new TextEncoder();
+    const files = [];
+    const lines = [
+      "ChemDraw PPT 全文检查与 RXN 自动对齐汇总报告",
+      "=".repeat(55),
+      "",
+    ];
+
+    for (const it of items) {
+      if (it.status !== "ok") {
+        lines.push(`[第 ${it.slide_num} 页 路线 #${it.scheme_index}] 解析失败: ${it.error || ""}`);
+        continue;
+      }
+      files.push({
+        name: it.export_filename,
+        data: enc.encode(it.result.aligned_cdxml),
+      });
+      const tPart = it.slide_title ? `（${it.slide_title}）` : "";
+      lines.push(`[第 ${it.slide_num} 页${tPart} 路线 #${it.scheme_index}] 偏差: ${it.issues_before_count} -> ${it.issues_after_count} | 已导出: ${it.export_filename}`);
+      for (const iss of it.result.issues_before) {
+        lines.push(`    - [${iss.category}] ${iss.message}`);
+      }
+    }
+    files.unshift({
+      name: "00_全PPT检查报告.txt",
+      data: enc.encode(lines.join("\n")),
+    });
+    return createZipBlob(files);
+  }
+
+  global.PptxScanner = {
+    scanPptxBytes,
+    buildAlignedZipBlob,
+  };
+})(typeof window !== "undefined" ? window : globalThis);
+
+</script>
+  <script>
+window.BUILTIN_TEMPLATES = [
+  {
+    "id": "ppt_single_row",
+    "filename": "01_PPT标准单行两步合成路线模板.cdxml",
+    "name": "PPT 标准模板：单行两步路线（带条件与产率）",
+    "desc": "Arial 10pt + 统一中线 + 箭头自动包裹条件 + 编号同行齐平，适合单页 PPT 主推路线。",
+    "cdxml": "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<!DOCTYPE CDXML SYSTEM \"http://www.cambridgesoft.com/xml/cdxml.dtd\" >\n<CDXML CreationProgram=\"ChemDrawAligner PPT Template\" BondLength=\"14.40\" BondSpacing=\"18\" ChainAngle=\"120\" LineWidth=\"0.60\" BoldWidth=\"2.00\" HashSpacing=\"2.50\" LabelFont=\"3\" LabelSize=\"10\" LabelFace=\"96\" CaptionFont=\"3\" CaptionSize=\"10\" BoundingBox=\"47.00 90.09 852.60 169.66\">\n  <colortable>\n    <color r=\"1\" g=\"1\" b=\"1\" />\n    <color r=\"0\" g=\"0\" b=\"0\" />\n    <color r=\"0.15\" g=\"0.39\" b=\"0.92\" />\n  </colortable>\n  <fonttable>\n    <font id=\"3\" charset=\"iso-8859-1\" name=\"Arial\" />\n  </fonttable>\n  <page id=\"11\" HeaderPosition=\"36\" FooterPosition=\"36\">\n    <fragment id=\"12\">\n      <n id=\"13\" p=\"102.20 120.00\" />\n      <n id=\"14\" p=\"95.00 132.47\" />\n      <n id=\"15\" p=\"80.60 132.47\" />\n      <n id=\"16\" p=\"73.40 120.00\" />\n      <n id=\"17\" p=\"80.60 107.53\" />\n      <n id=\"18\" p=\"95.00 107.53\" />\n      <b id=\"19\" B=\"13\" E=\"14\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"20\" B=\"14\" E=\"15\" />\n      <b id=\"21\" B=\"15\" E=\"16\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"22\" B=\"16\" E=\"17\" />\n      <b id=\"23\" B=\"17\" E=\"18\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"24\" B=\"18\" E=\"13\" />\n      <n id=\"25\" p=\"116.60 120.00\">\n        <t p=\"116.60 123.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"26\" B=\"13\" E=\"25\" />\n      <n id=\"27\" p=\"59.00 120.00\">\n        <t p=\"59.00 123.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">MeO2C</s>\n        </t>\n      </n>\n      <b id=\"28\" B=\"16\" E=\"27\" />\n    </fragment>\n    <t id=\"29\" p=\"83.00 153.66\" BoundingBox=\"77.40 145.16 88.60 157.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">1a</s>\n    </t>\n    <t id=\"30\" p=\"146.10 122.70\" BoundingBox=\"141.10 112.50 151.10 127.50\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"12\" color=\"0\">+</s>\n    </t>\n    <fragment id=\"31\">\n      <n id=\"32\" p=\"198.00 120.00\" />\n      <n id=\"33\" p=\"190.80 132.47\" />\n      <n id=\"34\" p=\"176.40 132.47\" />\n      <n id=\"35\" p=\"169.20 120.00\" />\n      <n id=\"36\" p=\"176.40 107.53\" />\n      <n id=\"37\" p=\"190.80 107.53\" />\n      <b id=\"38\" B=\"32\" E=\"33\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"39\" B=\"33\" E=\"34\" />\n      <b id=\"40\" B=\"34\" E=\"35\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"41\" B=\"35\" E=\"36\" />\n      <b id=\"42\" B=\"36\" E=\"37\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"43\" B=\"37\" E=\"32\" />\n      <n id=\"44\" p=\"212.40 120.00\">\n        <t p=\"212.40 123.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">B(OH)2</s>\n        </t>\n      </n>\n      <b id=\"45\" B=\"32\" E=\"44\" />\n    </fragment>\n    <t id=\"46\" p=\"200.40 153.66\" BoundingBox=\"194.80 145.16 206.00 157.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">2a</s>\n    </t>\n    <arrow id=\"47\" BoundingBox=\"249.70 117.75 412.90 121.50\" Head3D=\"412.90 120.00 0\" Tail3D=\"249.70 120.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"48\" p=\"331.30 110.17\" BoundingBox=\"264.80 102.09 397.80 113.97\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">Pd(PPh3)4 (5 mol%), K2CO3</s>\n    </t>\n    <t id=\"49\" p=\"331.30 133.36\" BoundingBox=\"278.10 125.28 384.50 137.16\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">THF/H2O, 80 °C, 12 h</s>\n    </t>\n    <fragment id=\"50\">\n      <n id=\"51\" p=\"490.20 120.00\" />\n      <n id=\"52\" p=\"483.00 132.47\" />\n      <n id=\"53\" p=\"468.60 132.47\" />\n      <n id=\"54\" p=\"461.40 120.00\" />\n      <n id=\"55\" p=\"468.60 107.53\" />\n      <n id=\"56\" p=\"483.00 107.53\" />\n      <b id=\"57\" B=\"51\" E=\"52\" Order=\"2\" />\n      <b id=\"58\" B=\"52\" E=\"53\" />\n      <b id=\"59\" B=\"53\" E=\"54\" Order=\"2\" />\n      <b id=\"60\" B=\"54\" E=\"55\" />\n      <b id=\"61\" B=\"55\" E=\"56\" Order=\"2\" />\n      <b id=\"62\" B=\"56\" E=\"51\" />\n      <n id=\"63\" p=\"533.40 120.00\" />\n      <n id=\"64\" p=\"526.20 132.47\" />\n      <n id=\"65\" p=\"511.80 132.47\" />\n      <n id=\"66\" p=\"504.60 120.00\" />\n      <n id=\"67\" p=\"511.80 107.53\" />\n      <n id=\"68\" p=\"526.20 107.53\" />\n      <b id=\"69\" B=\"63\" E=\"64\" Order=\"2\" />\n      <b id=\"70\" B=\"64\" E=\"65\" />\n      <b id=\"71\" B=\"65\" E=\"66\" Order=\"2\" />\n      <b id=\"72\" B=\"66\" E=\"67\" />\n      <b id=\"73\" B=\"67\" E=\"68\" Order=\"2\" />\n      <b id=\"74\" B=\"68\" E=\"63\" />\n      <b id=\"75\" B=\"51\" E=\"66\" />\n      <n id=\"76\" p=\"447.00 120.00\">\n        <t p=\"447.00 123.50\">\n          <s font=\"3\" size=\"10\">MeO2C</s>\n        </t>\n      </n>\n      <b id=\"77\" B=\"54\" E=\"76\" />\n      <n id=\"78\" p=\"547.80 120.00\">\n        <t p=\"547.80 123.50\">\n          <s font=\"3\" size=\"10\">Me</s>\n        </t>\n      </n>\n      <b id=\"79\" B=\"63\" E=\"78\" />\n    </fragment>\n    <t id=\"80\" p=\"492.60 153.66\" BoundingBox=\"470.20 145.16 515.00 157.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">3a (92%)</s>\n    </t>\n    <arrow id=\"81\" BoundingBox=\"572.30 117.75 708.90 121.50\" Head3D=\"708.90 120.00 0\" Tail3D=\"572.30 120.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"82\" p=\"640.60 110.17\" BoundingBox=\"587.40 102.09 693.80 113.97\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">LiOH·H2O (3.0 equiv)</s>\n    </t>\n    <t id=\"83\" p=\"640.60 133.36\" BoundingBox=\"595.38 125.28 685.82 137.16\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">MeOH/H2O, rt, 4 h</s>\n    </t>\n    <fragment id=\"84\">\n      <n id=\"85\" p=\"783.00 120.00\" />\n      <n id=\"86\" p=\"775.80 132.47\" />\n      <n id=\"87\" p=\"761.40 132.47\" />\n      <n id=\"88\" p=\"754.20 120.00\" />\n      <n id=\"89\" p=\"761.40 107.53\" />\n      <n id=\"90\" p=\"775.80 107.53\" />\n      <b id=\"91\" B=\"85\" E=\"86\" Order=\"2\" />\n      <b id=\"92\" B=\"86\" E=\"87\" />\n      <b id=\"93\" B=\"87\" E=\"88\" Order=\"2\" />\n      <b id=\"94\" B=\"88\" E=\"89\" />\n      <b id=\"95\" B=\"89\" E=\"90\" Order=\"2\" />\n      <b id=\"96\" B=\"90\" E=\"85\" />\n      <n id=\"97\" p=\"826.20 120.00\" />\n      <n id=\"98\" p=\"819.00 132.47\" />\n      <n id=\"99\" p=\"804.60 132.47\" />\n      <n id=\"100\" p=\"797.40 120.00\" />\n      <n id=\"101\" p=\"804.60 107.53\" />\n      <n id=\"102\" p=\"819.00 107.53\" />\n      <b id=\"103\" B=\"97\" E=\"98\" Order=\"2\" />\n      <b id=\"104\" B=\"98\" E=\"99\" />\n      <b id=\"105\" B=\"99\" E=\"100\" Order=\"2\" />\n      <b id=\"106\" B=\"100\" E=\"101\" />\n      <b id=\"107\" B=\"101\" E=\"102\" Order=\"2\" />\n      <b id=\"108\" B=\"102\" E=\"97\" />\n      <b id=\"109\" B=\"85\" E=\"100\" />\n      <n id=\"110\" p=\"739.80 120.00\">\n        <t p=\"739.80 123.50\">\n          <s font=\"3\" size=\"10\">HO2C</s>\n        </t>\n      </n>\n      <b id=\"111\" B=\"88\" E=\"110\" />\n      <n id=\"112\" p=\"840.60 120.00\">\n        <t p=\"840.60 123.50\">\n          <s font=\"3\" size=\"10\">Me</s>\n        </t>\n      </n>\n      <b id=\"113\" B=\"97\" E=\"112\" />\n    </fragment>\n    <t id=\"114\" p=\"787.00 153.66\" BoundingBox=\"764.60 145.16 809.40 157.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">4a (88%)</s>\n    </t>\n  </page>\n</CDXML>\n"
+  },
+  {
+    "id": "ppt_two_rows",
+    "filename": "02_PPT标准双行折行多步路线模板.cdxml",
+    "name": "PPT 标准模板：双行折行四步路线",
+    "desc": "多步全合成折行规范：两行左对齐、全局等长箭头、行距舒展不拥挤。",
+    "cdxml": "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<!DOCTYPE CDXML SYSTEM \"http://www.cambridgesoft.com/xml/cdxml.dtd\" >\n<CDXML CreationProgram=\"ChemDrawAligner PPT Template\" BondLength=\"14.40\" BondSpacing=\"18\" ChainAngle=\"120\" LineWidth=\"0.60\" BoldWidth=\"2.00\" HashSpacing=\"2.50\" LabelFont=\"3\" LabelSize=\"10\" LabelFace=\"96\" CaptionFont=\"3\" CaptionSize=\"10\" BoundingBox=\"40.60 70.09 692.92 241.98\">\n  <colortable>\n    <color r=\"1\" g=\"1\" b=\"1\" />\n    <color r=\"0\" g=\"0\" b=\"0\" />\n    <color r=\"0.15\" g=\"0.39\" b=\"0.92\" />\n  </colortable>\n  <fonttable>\n    <font id=\"3\" charset=\"iso-8859-1\" name=\"Arial\" />\n  </fonttable>\n  <page id=\"11\" HeaderPosition=\"36\" FooterPosition=\"36\">\n    <fragment id=\"12\">\n      <n id=\"13\" p=\"95.80 100.00\" />\n      <n id=\"14\" p=\"88.60 112.47\" />\n      <n id=\"15\" p=\"74.20 112.47\" />\n      <n id=\"16\" p=\"67.00 100.00\" />\n      <n id=\"17\" p=\"74.20 87.53\" />\n      <n id=\"18\" p=\"88.60 87.53\" />\n      <b id=\"19\" B=\"13\" E=\"14\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"20\" B=\"14\" E=\"15\" />\n      <b id=\"21\" B=\"15\" E=\"16\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"22\" B=\"16\" E=\"17\" />\n      <b id=\"23\" B=\"17\" E=\"18\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"24\" B=\"18\" E=\"13\" />\n      <n id=\"25\" p=\"110.20 100.00\">\n        <t p=\"110.20 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"26\" B=\"13\" E=\"25\" />\n      <n id=\"27\" p=\"52.60 100.00\">\n        <t p=\"52.60 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">O2N</s>\n        </t>\n      </n>\n      <b id=\"28\" B=\"16\" E=\"27\" />\n    </fragment>\n    <t id=\"29\" p=\"79.80 133.66\" BoundingBox=\"74.20 125.16 85.40 137.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">S1</s>\n    </t>\n    <arrow id=\"30\" BoundingBox=\"134.70 97.75 244.70 101.50\" Head3D=\"244.70 100.00 0\" Tail3D=\"134.70 100.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"31\" p=\"189.70 90.17\" BoundingBox=\"165.76 82.09 213.64 93.97\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">Fe, NH4Cl</s>\n    </t>\n    <t id=\"32\" p=\"189.70 113.36\" BoundingBox=\"149.80 105.28 229.60 117.16\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">EtOH/H2O, 80 °C</s>\n    </t>\n    <fragment id=\"33\">\n      <n id=\"34\" p=\"315.60 100.00\" />\n      <n id=\"35\" p=\"308.40 112.47\" />\n      <n id=\"36\" p=\"294.00 112.47\" />\n      <n id=\"37\" p=\"286.80 100.00\" />\n      <n id=\"38\" p=\"294.00 87.53\" />\n      <n id=\"39\" p=\"308.40 87.53\" />\n      <b id=\"40\" B=\"34\" E=\"35\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"41\" B=\"35\" E=\"36\" />\n      <b id=\"42\" B=\"36\" E=\"37\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"43\" B=\"37\" E=\"38\" />\n      <b id=\"44\" B=\"38\" E=\"39\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"45\" B=\"39\" E=\"34\" />\n      <n id=\"46\" p=\"330.00 100.00\">\n        <t p=\"330.00 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"47\" B=\"34\" E=\"46\" />\n      <n id=\"48\" p=\"272.40 100.00\">\n        <t p=\"272.40 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">H2N</s>\n        </t>\n      </n>\n      <b id=\"49\" B=\"37\" E=\"48\" />\n    </fragment>\n    <t id=\"50\" p=\"299.60 133.66\" BoundingBox=\"268.80 125.16 330.40 137.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Int-1 (95%)</s>\n    </t>\n    <arrow id=\"51\" BoundingBox=\"354.50 97.75 448.54 101.50\" Head3D=\"448.54 100.00 0\" Tail3D=\"354.50 100.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"52\" p=\"401.52 90.17\" BoundingBox=\"372.26 82.09 430.78 93.97\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">Boc2O, Et3N</s>\n    </t>\n    <t id=\"53\" p=\"401.52 113.36\" BoundingBox=\"369.60 105.28 433.44 117.16\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">DCM, rt, 6 h</s>\n    </t>\n    <fragment id=\"54\">\n      <n id=\"55\" p=\"525.84 100.00\" />\n      <n id=\"56\" p=\"518.64 112.47\" />\n      <n id=\"57\" p=\"504.24 112.47\" />\n      <n id=\"58\" p=\"497.04 100.00\" />\n      <n id=\"59\" p=\"504.24 87.53\" />\n      <n id=\"60\" p=\"518.64 87.53\" />\n      <b id=\"61\" B=\"55\" E=\"56\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"62\" B=\"56\" E=\"57\" />\n      <b id=\"63\" B=\"57\" E=\"58\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"64\" B=\"58\" E=\"59\" />\n      <b id=\"65\" B=\"59\" E=\"60\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"66\" B=\"60\" E=\"55\" />\n      <n id=\"67\" p=\"540.24 100.00\">\n        <t p=\"540.24 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"68\" B=\"55\" E=\"67\" />\n      <n id=\"69\" p=\"482.64 100.00\">\n        <t p=\"482.64 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">BocHN</s>\n        </t>\n      </n>\n      <b id=\"70\" B=\"58\" E=\"69\" />\n    </fragment>\n    <t id=\"71\" p=\"506.64 133.66\" BoundingBox=\"475.84 125.16 537.44 137.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Int-2 (91%)</s>\n    </t>\n    <fragment id=\"72\">\n      <n id=\"73\" p=\"102.20 192.32\" />\n      <n id=\"74\" p=\"95.00 204.79\" />\n      <n id=\"75\" p=\"80.60 204.79\" />\n      <n id=\"76\" p=\"73.40 192.32\" />\n      <n id=\"77\" p=\"80.60 179.85\" />\n      <n id=\"78\" p=\"95.00 179.85\" />\n      <b id=\"79\" B=\"73\" E=\"74\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"80\" B=\"74\" E=\"75\" />\n      <b id=\"81\" B=\"75\" E=\"76\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"82\" B=\"76\" E=\"77\" />\n      <b id=\"83\" B=\"77\" E=\"78\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"84\" B=\"78\" E=\"73\" />\n      <n id=\"85\" p=\"116.60 192.32\">\n        <t p=\"116.60 195.82\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"86\" B=\"73\" E=\"85\" />\n      <n id=\"87\" p=\"59.00 192.32\">\n        <t p=\"59.00 195.82\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">BocHN</s>\n        </t>\n      </n>\n      <b id=\"88\" B=\"76\" E=\"87\" />\n    </fragment>\n    <t id=\"89\" p=\"83.00 225.98\" BoundingBox=\"69.00 217.48 97.00 229.98\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Int-2</s>\n    </t>\n    <arrow id=\"90\" BoundingBox=\"141.10 190.07 283.02 193.82\" Head3D=\"283.02 192.32 0\" Tail3D=\"141.10 192.32 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"91\" p=\"212.06 182.49\" BoundingBox=\"156.20 174.41 267.92 186.29\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">ArB(OH)2, Pd(dppf)Cl2</s>\n    </t>\n    <t id=\"92\" p=\"212.06 205.68\" BoundingBox=\"156.20 197.60 267.92 209.48\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">K2CO3, Dioxane, 90 °C</s>\n    </t>\n    <fragment id=\"93\">\n      <n id=\"94\" p=\"360.32 192.32\" />\n      <n id=\"95\" p=\"353.12 204.79\" />\n      <n id=\"96\" p=\"338.72 204.79\" />\n      <n id=\"97\" p=\"331.52 192.32\" />\n      <n id=\"98\" p=\"338.72 179.85\" />\n      <n id=\"99\" p=\"353.12 179.85\" />\n      <b id=\"100\" B=\"94\" E=\"95\" Order=\"2\" />\n      <b id=\"101\" B=\"95\" E=\"96\" />\n      <b id=\"102\" B=\"96\" E=\"97\" Order=\"2\" />\n      <b id=\"103\" B=\"97\" E=\"98\" />\n      <b id=\"104\" B=\"98\" E=\"99\" Order=\"2\" />\n      <b id=\"105\" B=\"99\" E=\"94\" />\n      <n id=\"106\" p=\"403.52 192.32\" />\n      <n id=\"107\" p=\"396.32 204.79\" />\n      <n id=\"108\" p=\"381.92 204.79\" />\n      <n id=\"109\" p=\"374.72 192.32\" />\n      <n id=\"110\" p=\"381.92 179.85\" />\n      <n id=\"111\" p=\"396.32 179.85\" />\n      <b id=\"112\" B=\"106\" E=\"107\" Order=\"2\" />\n      <b id=\"113\" B=\"107\" E=\"108\" />\n      <b id=\"114\" B=\"108\" E=\"109\" Order=\"2\" />\n      <b id=\"115\" B=\"109\" E=\"110\" />\n      <b id=\"116\" B=\"110\" E=\"111\" Order=\"2\" />\n      <b id=\"117\" B=\"111\" E=\"106\" />\n      <b id=\"118\" B=\"94\" E=\"109\" />\n      <n id=\"119\" p=\"317.12 192.32\">\n        <t p=\"317.12 195.82\">\n          <s font=\"3\" size=\"10\">BocHN</s>\n        </t>\n      </n>\n      <b id=\"120\" B=\"97\" E=\"119\" />\n      <n id=\"121\" p=\"417.92 192.32\">\n        <t p=\"417.92 195.82\">\n          <s font=\"3\" size=\"10\">CN</s>\n        </t>\n      </n>\n      <b id=\"122\" B=\"106\" E=\"121\" />\n    </fragment>\n    <t id=\"123\" p=\"362.72 225.98\" BoundingBox=\"331.92 217.48 393.52 229.98\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Int-3 (86%)</s>\n    </t>\n    <arrow id=\"124\" BoundingBox=\"442.42 190.07 552.42 193.82\" Head3D=\"552.42 192.32 0\" Tail3D=\"442.42 192.32 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"125\" p=\"497.42 182.49\" BoundingBox=\"457.52 174.41 537.32 186.29\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">TFA / DCM (1:3)</s>\n    </t>\n    <t id=\"126\" p=\"497.42 205.68\" BoundingBox=\"457.52 197.60 537.32 209.48\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">0 °C to rt, 2 h</s>\n    </t>\n    <fragment id=\"127\">\n      <n id=\"128\" p=\"623.32 192.32\" />\n      <n id=\"129\" p=\"616.12 204.79\" />\n      <n id=\"130\" p=\"601.72 204.79\" />\n      <n id=\"131\" p=\"594.52 192.32\" />\n      <n id=\"132\" p=\"601.72 179.85\" />\n      <n id=\"133\" p=\"616.12 179.85\" />\n      <b id=\"134\" B=\"128\" E=\"129\" Order=\"2\" />\n      <b id=\"135\" B=\"129\" E=\"130\" />\n      <b id=\"136\" B=\"130\" E=\"131\" Order=\"2\" />\n      <b id=\"137\" B=\"131\" E=\"132\" />\n      <b id=\"138\" B=\"132\" E=\"133\" Order=\"2\" />\n      <b id=\"139\" B=\"133\" E=\"128\" />\n      <n id=\"140\" p=\"666.52 192.32\" />\n      <n id=\"141\" p=\"659.32 204.79\" />\n      <n id=\"142\" p=\"644.92 204.79\" />\n      <n id=\"143\" p=\"637.72 192.32\" />\n      <n id=\"144\" p=\"644.92 179.85\" />\n      <n id=\"145\" p=\"659.32 179.85\" />\n      <b id=\"146\" B=\"140\" E=\"141\" Order=\"2\" />\n      <b id=\"147\" B=\"141\" E=\"142\" />\n      <b id=\"148\" B=\"142\" E=\"143\" Order=\"2\" />\n      <b id=\"149\" B=\"143\" E=\"144\" />\n      <b id=\"150\" B=\"144\" E=\"145\" Order=\"2\" />\n      <b id=\"151\" B=\"145\" E=\"140\" />\n      <b id=\"152\" B=\"128\" E=\"143\" />\n      <n id=\"153\" p=\"580.12 192.32\">\n        <t p=\"580.12 195.82\">\n          <s font=\"3\" size=\"10\">H2N</s>\n        </t>\n      </n>\n      <b id=\"154\" B=\"131\" E=\"153\" />\n      <n id=\"155\" p=\"680.92 192.32\">\n        <t p=\"680.92 195.82\">\n          <s font=\"3\" size=\"10\">CN</s>\n        </t>\n      </n>\n      <b id=\"156\" B=\"140\" E=\"155\" />\n    </fragment>\n    <t id=\"157\" p=\"628.92 225.98\" BoundingBox=\"595.32 217.48 662.52 229.98\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Target (94%)</s>\n    </t>\n  </page>\n</CDXML>\n"
+  },
+  {
+    "id": "messy_demo",
+    "filename": "03_待修复示例_常见画歪路线.cdxml",
+    "name": "体验示例：常见手绘偏歪路线（点击查看自动修复）",
+    "desc": "包含中线偏移、箭头倾斜、箭头短于条件、间距不均、编号错位 6 类典型问题。",
+    "cdxml": "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<!DOCTYPE CDXML SYSTEM \"http://www.cambridgesoft.com/xml/cdxml.dtd\" >\n<CDXML CreationProgram=\"ChemDrawAligner PPT Template\" BondLength=\"14.40\" BondSpacing=\"18\" ChainAngle=\"120\" LineWidth=\"0.60\" BoldWidth=\"2.00\" HashSpacing=\"2.50\" LabelFont=\"3\" LabelSize=\"10\" LabelFace=\"96\" CaptionFont=\"3\" CaptionSize=\"10\" BoundingBox=\"34.20 68.06 670.40 187.25\">\n  <colortable>\n    <color r=\"1\" g=\"1\" b=\"1\" />\n    <color r=\"0\" g=\"0\" b=\"0\" />\n    <color r=\"0.15\" g=\"0.39\" b=\"0.92\" />\n  </colortable>\n  <fonttable>\n    <font id=\"3\" charset=\"iso-8859-1\" name=\"Arial\" />\n  </fonttable>\n  <page id=\"11\" HeaderPosition=\"36\" FooterPosition=\"36\">\n    <fragment id=\"12\">\n      <n id=\"13\" p=\"89.40 112.00\" />\n      <n id=\"14\" p=\"82.20 124.47\" />\n      <n id=\"15\" p=\"67.80 124.47\" />\n      <n id=\"16\" p=\"60.60 112.00\" />\n      <n id=\"17\" p=\"67.80 99.53\" />\n      <n id=\"18\" p=\"82.20 99.53\" />\n      <b id=\"19\" B=\"13\" E=\"14\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"20\" B=\"14\" E=\"15\" />\n      <b id=\"21\" B=\"15\" E=\"16\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"22\" B=\"16\" E=\"17\" />\n      <b id=\"23\" B=\"17\" E=\"18\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"24\" B=\"18\" E=\"13\" />\n      <n id=\"25\" p=\"103.80 112.00\">\n        <t p=\"103.80 115.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"26\" B=\"13\" E=\"25\" />\n      <n id=\"27\" p=\"46.20 112.00\">\n        <t p=\"46.20 115.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">MeO</s>\n        </t>\n      </n>\n      <b id=\"28\" B=\"16\" E=\"27\" />\n    </fragment>\n    <t id=\"29\" p=\"64.00 154.25\" BoundingBox=\"58.40 145.75 69.60 158.25\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">1a</s>\n    </t>\n    <t id=\"30\" p=\"124.00 103.70\" BoundingBox=\"119.00 93.50 129.00 108.50\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"12\" color=\"0\">+</s>\n    </t>\n    <fragment id=\"31\">\n      <n id=\"32\" p=\"182.40 126.00\" />\n      <n id=\"33\" p=\"175.20 138.47\" />\n      <n id=\"34\" p=\"160.80 138.47\" />\n      <n id=\"35\" p=\"153.60 126.00\" />\n      <n id=\"36\" p=\"160.80 113.53\" />\n      <n id=\"37\" p=\"175.20 113.53\" />\n      <b id=\"38\" B=\"32\" E=\"33\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"39\" B=\"33\" E=\"34\" />\n      <b id=\"40\" B=\"34\" E=\"35\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"41\" B=\"35\" E=\"36\" />\n      <b id=\"42\" B=\"36\" E=\"37\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"43\" B=\"37\" E=\"32\" />\n      <n id=\"44\" p=\"196.80 126.00\">\n        <t p=\"196.80 129.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">B(OH)2</s>\n        </t>\n      </n>\n      <b id=\"45\" B=\"32\" E=\"44\" />\n    </fragment>\n    <t id=\"46\" p=\"180.00 171.25\" BoundingBox=\"174.40 162.75 185.60 175.25\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">2a</s>\n    </t>\n    <arrow id=\"47\" BoundingBox=\"212.00 114.00 272.00 127.00\" Head3D=\"272.00 124.00 0\" Tail3D=\"212.00 117.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"48\" p=\"255.00 94.14\" BoundingBox=\"188.50 86.06 321.50 97.94\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">Pd(PPh3)4 (5 mol%), K2CO3</s>\n    </t>\n    <t id=\"49\" p=\"236.00 140.14\" BoundingBox=\"198.76 132.06 273.24 143.94\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">THF/H2O, 80 °C</s>\n    </t>\n    <fragment id=\"50\">\n      <n id=\"51\" p=\"337.80 108.00\" />\n      <n id=\"52\" p=\"330.60 120.47\" />\n      <n id=\"53\" p=\"316.20 120.47\" />\n      <n id=\"54\" p=\"309.00 108.00\" />\n      <n id=\"55\" p=\"316.20 95.53\" />\n      <n id=\"56\" p=\"330.60 95.53\" />\n      <b id=\"57\" B=\"51\" E=\"52\" Order=\"2\" />\n      <b id=\"58\" B=\"52\" E=\"53\" />\n      <b id=\"59\" B=\"53\" E=\"54\" Order=\"2\" />\n      <b id=\"60\" B=\"54\" E=\"55\" />\n      <b id=\"61\" B=\"55\" E=\"56\" Order=\"2\" />\n      <b id=\"62\" B=\"56\" E=\"51\" />\n      <n id=\"63\" p=\"381.00 108.00\" />\n      <n id=\"64\" p=\"373.80 120.47\" />\n      <n id=\"65\" p=\"359.40 120.47\" />\n      <n id=\"66\" p=\"352.20 108.00\" />\n      <n id=\"67\" p=\"359.40 95.53\" />\n      <n id=\"68\" p=\"373.80 95.53\" />\n      <b id=\"69\" B=\"63\" E=\"64\" Order=\"2\" />\n      <b id=\"70\" B=\"64\" E=\"65\" />\n      <b id=\"71\" B=\"65\" E=\"66\" Order=\"2\" />\n      <b id=\"72\" B=\"66\" E=\"67\" />\n      <b id=\"73\" B=\"67\" E=\"68\" Order=\"2\" />\n      <b id=\"74\" B=\"68\" E=\"63\" />\n      <b id=\"75\" B=\"51\" E=\"66\" />\n      <n id=\"76\" p=\"294.60 108.00\">\n        <t p=\"294.60 111.50\">\n          <s font=\"3\" size=\"10\">MeO</s>\n        </t>\n      </n>\n      <b id=\"77\" B=\"54\" E=\"76\" />\n      <n id=\"78\" p=\"395.40 108.00\">\n        <t p=\"395.40 111.50\">\n          <s font=\"3\" size=\"10\">CO2Me</s>\n        </t>\n      </n>\n      <b id=\"79\" B=\"63\" E=\"78\" />\n    </fragment>\n    <t id=\"80\" p=\"335.00 147.25\" BoundingBox=\"312.60 138.75 357.40 151.25\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">3a (89%)</s>\n    </t>\n    <arrow id=\"81\" BoundingBox=\"412.00 102.00 535.00 108.00\" Head3D=\"535.00 105.00 0\" Tail3D=\"412.00 105.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"82\" p=\"460.00 88.14\" BoundingBox=\"422.76 80.06 497.24 91.94\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">NaOH, MeOH/H2O</s>\n    </t>\n    <t id=\"83\" p=\"492.00 127.14\" BoundingBox=\"465.40 119.06 518.60 130.94\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">60 °C, 3 h</s>\n    </t>\n    <fragment id=\"84\">\n      <n id=\"85\" p=\"600.80 121.00\" />\n      <n id=\"86\" p=\"593.60 133.47\" />\n      <n id=\"87\" p=\"579.20 133.47\" />\n      <n id=\"88\" p=\"572.00 121.00\" />\n      <n id=\"89\" p=\"579.20 108.53\" />\n      <n id=\"90\" p=\"593.60 108.53\" />\n      <b id=\"91\" B=\"85\" E=\"86\" Order=\"2\" />\n      <b id=\"92\" B=\"86\" E=\"87\" />\n      <b id=\"93\" B=\"87\" E=\"88\" Order=\"2\" />\n      <b id=\"94\" B=\"88\" E=\"89\" />\n      <b id=\"95\" B=\"89\" E=\"90\" Order=\"2\" />\n      <b id=\"96\" B=\"90\" E=\"85\" />\n      <n id=\"97\" p=\"644.00 121.00\" />\n      <n id=\"98\" p=\"636.80 133.47\" />\n      <n id=\"99\" p=\"622.40 133.47\" />\n      <n id=\"100\" p=\"615.20 121.00\" />\n      <n id=\"101\" p=\"622.40 108.53\" />\n      <n id=\"102\" p=\"636.80 108.53\" />\n      <b id=\"103\" B=\"97\" E=\"98\" Order=\"2\" />\n      <b id=\"104\" B=\"98\" E=\"99\" />\n      <b id=\"105\" B=\"99\" E=\"100\" Order=\"2\" />\n      <b id=\"106\" B=\"100\" E=\"101\" />\n      <b id=\"107\" B=\"101\" E=\"102\" Order=\"2\" />\n      <b id=\"108\" B=\"102\" E=\"97\" />\n      <b id=\"109\" B=\"85\" E=\"100\" />\n      <n id=\"110\" p=\"557.60 121.00\">\n        <t p=\"557.60 124.50\">\n          <s font=\"3\" size=\"10\">MeO</s>\n        </t>\n      </n>\n      <b id=\"111\" B=\"88\" E=\"110\" />\n      <n id=\"112\" p=\"658.40 121.00\">\n        <t p=\"658.40 124.50\">\n          <s font=\"3\" size=\"10\">CO2H</s>\n        </t>\n      </n>\n      <b id=\"113\" B=\"97\" E=\"112\" />\n    </fragment>\n    <t id=\"114\" p=\"618.00 167.25\" BoundingBox=\"595.60 158.75 640.40 171.25\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">4a (93%)</s>\n    </t>\n  </page>\n</CDXML>\n"
+  }
+];
+
+</script>
   <script>
     const state = {
       filename: "03_待修复示例_常见画歪路线.cdxml",
