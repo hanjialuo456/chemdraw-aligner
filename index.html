@@ -1204,7 +1204,7 @@
     // 2. + 号归属
     for (const p of pluses) {
       let bestI = 0, bestD = Infinity;
-      for (let i = 0; i < rows.length; i++) {
+  for (let i = 0; i < rows.length; i++) {
         const d = Math.abs(p.bbox.cy - rowMeta[i].cy);
         if (d < bestD) { bestD = d; bestI = i; }
       }
@@ -1218,7 +1218,7 @@
     for (const arr of hArrows) {
       if (rows.some(r => r.mainline.includes(arr))) continue;
       let bestMainI = -1, bestDy = Infinity;
-      for (let i = 0; i < rows.length; i++) {
+  for (let i = 0; i < rows.length; i++) {
         const meta = rowMeta[i];
         const dy = Math.abs(arr.bbox.cy - meta.cy);
         const inBand = (meta.top - 12.0) <= arr.bbox.cy && arr.bbox.cy <= (meta.bottom + 12.0);
@@ -1233,7 +1233,7 @@
         rows[bestMainI].mainline.push(arr);
       } else {
         let ownerI = -1;
-        for (let i = 0; i < rows.length; i++) {
+    for (let i = 0; i < rows.length; i++) {
           if (rowMeta[i].cy < arr.bbox.cy && arr.bbox.cy <= rowMeta[i].zone_bottom) ownerI = i;
         }
         if (ownerI !== -1) {
@@ -1242,7 +1242,7 @@
           rowTrackArrowsRaw[ownerI].push(arr);
         } else {
           let nearI = 0, nearD = Infinity;
-          for (let i = 0; i < rows.length; i++) {
+      for (let i = 0; i < rows.length; i++) {
             const d = Math.abs(arr.bbox.cy - rowMeta[i].cy);
             if (d < nearD) { nearD = d; nearI = i; }
           }
@@ -1250,6 +1250,51 @@
           arr.role = "arrow";
           rows[nearI].mainline.push(arr);
         }
+      }
+    }
+
+    // 3.5 跨行识别画在主箭头正上方/正下方的“试剂结构式”（例如箭头上方的苯环/配体等 fragment）
+    // 即使结构式画得偏高被误聚成单独一行，也能精准收回并绑定到对应主箭头上方/下方
+    const allMainArrowsGlobal = [];
+    for (const row of rows) {
+      for (const o of row.mainline) {
+        if (o.kind === "arrow") allMainArrowsGlobal.push([row, o]);
+      }
+    }
+    for (const row of rows) {
+      const toRemove = new Set();
+      for (const obj of row.mainline) {
+        if (obj.kind !== "fragment") continue;
+        let matchedRow = null, matchedArr = null, matchedPos = null;
+        let bestScore = Infinity;
+        for (const [aRow, ma] of allMainArrowsGlobal) {
+          const arrLineY = ma.arrow_tail ? ma.arrow_tail[1] : ma.bbox.cy;
+          const inX = (ma.bbox.left - 12.0) <= obj.bbox.cx && obj.bbox.cx <= (ma.bbox.right + 12.0);
+          if (!inX) continue;
+          const dx = Math.abs(obj.bbox.cx - ma.bbox.cx);
+          if (obj.bbox.bottom <= arrLineY + 6.0 && (arrLineY - obj.bbox.bottom) <= 55.0) {
+            const score = (arrLineY - obj.bbox.bottom) + dx * 0.4;
+            if (score < bestScore) { bestScore = score; matchedRow = aRow; matchedArr = ma; matchedPos = "above"; }
+          } else if (obj.bbox.top >= arrLineY - 6.0 && (obj.bbox.top - arrLineY) <= 45.0) {
+            const score = (obj.bbox.top - arrLineY) + dx * 0.4;
+            if (score < bestScore) { bestScore = score; matchedRow = aRow; matchedArr = ma; matchedPos = "below"; }
+          }
+        }
+        if (matchedRow && matchedArr && matchedPos) {
+          toRemove.add(obj);
+          obj.row_index = matchedRow.row_index;
+          obj.attached_to = matchedArr.obj_id;
+          if (matchedPos === "above") {
+            obj.role = "cond_above";
+            (matchedRow.cond_above[matchedArr.obj_id] ||= []).push(obj);
+          } else {
+            obj.role = "cond_below";
+            (matchedRow.cond_below[matchedArr.obj_id] ||= []).push(obj);
+          }
+        }
+      }
+      if (toRemove.size) {
+        row.mainline = row.mainline.filter(o => !toRemove.has(o));
       }
     }
 
@@ -1379,6 +1424,27 @@
     }
 
     for (const row of rows) {
+      // 规则：如果某条主箭头上方存在结构式（kind === "fragment"），则把该箭头上方的文字反应条件自动移到箭头下方
+      for (const ma of row.mainline.filter(o => o.kind === "arrow")) {
+        const aboveList = row.cond_above[ma.obj_id] || [];
+        const hasStructAbove = aboveList.some(c => c.kind === "fragment");
+        if (hasStructAbove) {
+          const keepAbove = [];
+          const moveBelow = [];
+          for (const c of aboveList) {
+            if (c.kind === "fragment") {
+              keepAbove.push(c);
+            } else {
+              c.role = "cond_below";
+              moveBelow.push(c);
+            }
+          }
+          if (moveBelow.length) {
+            row.cond_above[ma.obj_id] = keepAbove;
+            row.cond_below[ma.obj_id] = [...moveBelow, ...(row.cond_below[ma.obj_id] || [])];
+          }
+        }
+      }
       for (const dict of [row.cond_above, row.cond_below, row.labels_below, row.track_yields]) {
         for (const k of Object.keys(dict)) dict[k].sort((a, b) => a.bbox.top - b.bbox.top);
       }
@@ -1454,19 +1520,21 @@
           const dx = Math.abs(cond.bbox.cx - obj.bbox.cx);
           if (dx > tol) {
             const posName = cond.role === "cond_above" ? "上方" : "下方";
+            const labelDesc = cond.kind === "fragment" ? "结构式试剂" : `条件“${shortText(cond.text)}”`;
             issues.push({
               severity: "warn",
               category: "反应条件未居中",
-              message: `第 ${rNum} 行箭头${posName}条件“${shortText(cond.text)}”偏离箭头中心 ${dx.toFixed(1)} pt。`,
+              message: `第 ${rNum} 行箭头${posName}${labelDesc}偏离箭头中心 ${dx.toFixed(1)} pt。`,
               object_ids: [cond.obj_id, obj.obj_id],
               deviation_pt: round2(dx),
             });
           }
           if (cond.bbox.width > arrLen - 2.0) {
+            const labelDesc = cond.kind === "fragment" ? "结构式试剂" : `条件“${shortText(cond.text)}”`;
             issues.push({
               severity: "warn",
               category: "箭头短于反应条件",
-              message: `第 ${rNum} 行条件“${shortText(cond.text)}”宽 ${cond.bbox.width.toFixed(1)} pt，但箭头仅长 ${arrLen.toFixed(1)} pt。`,
+              message: `第 ${rNum} 行${labelDesc}宽 ${cond.bbox.width.toFixed(1)} pt，但箭头仅长 ${arrLen.toFixed(1)} pt。`,
               object_ids: [cond.obj_id, obj.obj_id],
               deviation_pt: round2(Math.max(0, cond.bbox.width - arrLen)),
             });
