@@ -1717,7 +1717,8 @@
           const newId = String(++nextId);
           const tEl = doc.createElement("t");
           tEl.setAttribute("id", newId);
-          tEl.setAttribute("p", `${stepLeft.toFixed(2)} ${pY.toFixed(2)}`);
+          // Center 对齐时，ChemDraw 以 p.x 作为文字水平中心点，直接锚定到箭头中心 arrCx 实现 0 误差居中
+          tEl.setAttribute("p", `${arrCx.toFixed(2)} ${pY.toFixed(2)}`);
           tEl.setAttribute("BoundingBox", `${stepLeft.toFixed(2)} ${stepTop.toFixed(2)} ${stepRight.toFixed(2)} ${stepBottom.toFixed(2)}`);
           tEl.setAttribute("CaptionJustification", "Center");
           tEl.setAttribute("Justification", "Center");
