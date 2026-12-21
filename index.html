@@ -249,7 +249,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.7 · 构建于 2026-12-21 21:37:59</span>
+          <span class="version-pill" id="buildInfo">v1.8 · 构建于 2026-12-21 21:48:42</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -1362,6 +1362,37 @@
     }
 
     // 4. 文本归属
+    // 先全局筛出所有“步骤编号”文本（无论原本画偏了多远、掉在 41%/90% 旁边，都统一归类为 step_label 防止漏网残留）
+    const orphanStepLabels = [];
+    const nonStepTexts = [];
+    for (const txt of texts) {
+      if (isStepLabelText(txt.text, cfgStepPrefix)) {
+        txt.role = "step_label";
+        // 尝试就近绑定到最近的主箭头（用于报告原图哪一步错号），绑不上则放入孤立旧步骤列表等待清理
+        let bestRow = null, bestArr = null, bestScore = Infinity;
+        for (const r of rows) {
+          for (const ma of r.mainline) {
+            if (ma.kind !== "arrow") continue;
+            const dx = Math.abs(txt.bbox.cx - ma.bbox.cx);
+            const dy = Math.abs(txt.bbox.cy - ma.bbox.cy);
+            if (dx <= Math.max(55.0, ma.bbox.width * 0.7) && dy <= 75.0) {
+              const sc = dy + dx * 0.5;
+              if (sc < bestScore) { bestScore = sc; bestRow = r; bestArr = ma; }
+            }
+          }
+        }
+        if (bestRow && bestArr) {
+          txt.row_index = bestRow.row_index;
+          txt.attached_to = bestArr.obj_id;
+          (bestRow.step_labels[bestArr.obj_id] ||= []).push(txt);
+        } else {
+          orphanStepLabels.push(txt);
+        }
+      } else {
+        nonStepTexts.push(txt);
+      }
+    }
+
     const unattached = [...others];
     const allMainArrows = [];
     const allTrackArrows = [];
@@ -1371,7 +1402,7 @@
     }
 
     const remainingTexts = [];
-    for (const txt of texts) {
+    for (const txt of nonStepTexts) {
       let bestTarget = null;
       for (const [rIdx, ma] of allMainArrows) {
         if ((ma.bbox.left - 34.0) <= txt.bbox.cx && txt.bbox.cx <= (ma.bbox.right + 34.0)) {
@@ -1510,7 +1541,7 @@
       }
     }
 
-    return { rows, unattached };
+    return { rows, unattached, orphanStepLabels };
   }
 
   function inspectScheme(objects, rows, cfg) {
@@ -1756,9 +1787,21 @@
     return m;
   }
 
-  function alignScheme(objects, rows, cfg, doc, page) {
+  function alignScheme(objects, rows, cfg, doc, page, orphanStepLabels) {
     if (!rows.length) return { rows: 0, moved_objects: 0 };
     let movedCount = 0;
+
+    // 开启自动步骤编号时，彻底清除所有孤立/错位残留的旧 step 编号
+    if (cfg.add_step_labels && orphanStepLabels && orphanStepLabels.length) {
+      for (const oldSt of orphanStepLabels) {
+        if (oldSt.element && oldSt.element.parentNode) {
+          oldSt.element.parentNode.removeChild(oldSt.element);
+        }
+        const idx = objects.indexOf(oldSt);
+        if (idx !== -1) objects.splice(idx, 1);
+        movedCount++;
+      }
+    }
     const gapAbove = cfg.cond_gap_above ?? cfg.cond_gap ?? 3.78;
     const gapBelow = cfg.cond_gap_below ?? cfg.cond_gap ?? 3.78;
 
@@ -1832,6 +1875,7 @@
       }
 
       let rowMainBottom = Math.max(...row.mainline.map(o => o.bbox.bottom));
+      let rowBelowCondMaxBottom = null;
 
       for (const obj of row.mainline) {
         if (obj.kind !== "arrow") continue;
@@ -1864,27 +1908,35 @@
           if (cfg.center_text_justification) E.setTextCenterJustification(cond.element, cond.bbox);
           curTop = cond.bbox.bottom + 3.0;
           rowMainBottom = Math.max(rowMainBottom, cond.bbox.bottom);
+          rowBelowCondMaxBottom = rowBelowCondMaxBottom === null
+            ? cond.bbox.bottom
+            : Math.max(rowBelowCondMaxBottom, cond.bbox.bottom);
         }
+      }
 
-        // 步骤编号处理：开启时自动纠错已有错号 + 补齐缺漏 + 顺序顺延；未开启时仅对齐原图已有步骤标签
+      // 统一计算本行所有 Step 1, Step 2... 的水平基线（保证整行 Step 严格在同一条水平线上）
+      const sFont = Math.max(6, Number(cfg.step_font_size) || 10);
+      const sGap = Math.max(0, Number(cfg.step_gap) ?? 4.0);
+      const rowUniformStepTop = rowBelowCondMaxBottom !== null
+        ? (rowBelowCondMaxBottom + sGap)
+        : ((targetCy + 1.50) + gapBelow + sGap * 0.5);
+
+      for (const obj of row.mainline) {
+        if (obj.kind !== "arrow") continue;
+        const arrCx = obj.bbox.cx;
         const existingSteps = row.step_labels[obj.obj_id] || [];
-        const sFont = Math.max(6, Number(cfg.step_font_size) || 10);
-        const sGap = Math.max(0, Number(cfg.step_gap) ?? 4.0);
 
         if (cfg.add_step_labels && doc && page && stepTextByArrow[obj.obj_id]) {
           const sTxt = stepTextByArrow[obj.obj_id];
           const estW = Math.max(14, sTxt.length * sFont * 0.58);
           const estH = sFont * 1.2;
-          const stepTop = belowList.length > 0
-            ? (belowList[belowList.length - 1].bbox.bottom + sGap)
-            : ((arrLineY + 1.50) + gapBelow + sGap * 0.5);
+          const stepTop = rowUniformStepTop;
           const stepBottom = stepTop + estH;
           const stepLeft = arrCx - estW / 2.0;
           const stepRight = arrCx + estW / 2.0;
           const pY = stepTop + sFont * 0.85;
 
           if (existingSteps.length > 0) {
-            // 已有步骤编号：原地更正文本内容（如 Step 3 -> Step 2），并精确居中对齐
             const keepObj = existingSteps[0];
             setExistingTextContent(keepObj.element, sTxt, sFont, cfg.step_bold);
             keepObj.text = sTxt;
@@ -1894,7 +1946,6 @@
             keepObj.element.setAttribute("Justification", "Center");
             keepObj.bbox = E.makeBBox(stepLeft, stepTop, stepRight, stepBottom);
 
-            // 若同一箭头下存在多余重复的旧步骤标签，移除多余项
             for (let k = 1; k < existingSteps.length; k++) {
               const dup = existingSteps[k];
               if (dup.element.parentNode) dup.element.parentNode.removeChild(dup.element);
@@ -1903,7 +1954,6 @@
             }
             row.step_labels[obj.obj_id] = [keepObj];
           } else {
-            // 缺失步骤编号：自动新建并补齐到精确居中位置
             const newId = String(++nextId);
             const tEl = doc.createElement("t");
             tEl.setAttribute("id", newId);
@@ -1943,10 +1993,7 @@
           rowMainBottom = Math.max(rowMainBottom, stepBottom);
           movedCount++;
         } else if (existingSteps.length > 0) {
-          // 未开启自动补齐/纠错时，也把原图已有的步骤标签稳稳居中对齐在下方条件正下方
-          let curStepTop = belowList.length > 0
-            ? (belowList[belowList.length - 1].bbox.bottom + sGap)
-            : ((arrLineY + 1.50) + gapBelow);
+          let curStepTop = rowUniformStepTop;
           for (const st of existingSteps) {
             const dx = arrCx - st.bbox.cx;
             const dy = curStepTop - st.bbox.top;
@@ -2078,8 +2125,8 @@
     const sceneBefore = serializeSceneForPreview(parsedBefore.objects, rowsBefore);
 
     const parsedAfter = E.parseCdxml(cdxmlText);
-    const { rows: rowsAfter } = classifyScheme(parsedAfter.objects, cfg.step_prefix);
-    const stats = alignScheme(parsedAfter.objects, rowsAfter, cfg, parsedAfter.doc, parsedAfter.page);
+    const { rows: rowsAfter, orphanStepLabels } = classifyScheme(parsedAfter.objects, cfg.step_prefix);
+    const stats = alignScheme(parsedAfter.objects, rowsAfter, cfg, parsedAfter.doc, parsedAfter.page, orphanStepLabels);
     const issuesAfter = inspectScheme(parsedAfter.objects, rowsAfter, cfg);
     const sceneAfter = serializeSceneForPreview(parsedAfter.objects, rowsAfter);
     const alignedCdxml = E.serializeCdxml(parsedAfter.doc);
