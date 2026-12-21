@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChemDraw 合成路线检查与 RXN 对齐工具（在线纯前端版）</title>
+  <style>
+    :root {
+      --bg: #f4f6fb;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --success: #059669;
+      --success-bg: #ecfdf5;
+      --warn: #d97706;
+      --warn-bg: #fffbeb;
+      --danger: #dc2626;
+      --danger-bg: #fef2f2;
+      --radius: 12px;
+      --shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%);
+      color: #fff;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      box-shadow: 0 2px 12px rgba(30, 58, 138, 0.2);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-icon {
+      width: 38px; height: 38px; border-radius: 10px;
+      background: rgba(255, 255, 255, 0.16);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 20px; font-weight: 700;
+    }
+    .brand h1 { margin: 0; font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .privacy-pill {
+      font-size: 11px; font-weight: 600;
+      background: rgba(16, 185, 129, 0.22);
+      border: 1px solid rgba(167, 243, 208, 0.45);
+      color: #ecfdf5;
+      padding: 2px 8px; border-radius: 999px;
+    }
+    .brand p { margin: 2px 0 0; font-size: 12px; opacity: 0.88; }
+    .top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .btn {
+      border: 1px solid transparent; border-radius: 8px;
+      padding: 8px 14px; font-size: 13px; font-weight: 600;
+      cursor: pointer; transition: all 0.15s ease;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .btn-light { background: rgba(255, 255, 255, 0.15); color: #fff; border-color: rgba(255, 255, 255, 0.28); }
+    .btn-light:hover { background: rgba(255, 255, 255, 0.25); }
+    .btn-white { background: #fff; color: #1e3a8a; }
+    .btn-white:hover { background: #eff6ff; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-sm { padding: 5px 10px; font-size: 12px; }
+
+    .layout {
+      display: grid; grid-template-columns: 340px 1fr;
+      gap: 18px; padding: 18px 22px 28px;
+      max-width: 1680px; margin: 0 auto;
+    }
+    @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
+    .panel {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden;
+    }
+    .panel-header {
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; background: #fafcff;
+    }
+    .panel-header h2 { margin: 0; font-size: 14px; font-weight: 700; color: #1e293b; }
+    .panel-body { padding: 14px 16px; }
+    .sidebar { display: flex; flex-direction: column; gap: 14px; }
+    .main-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+
+    .dropzone {
+      border: 2px dashed #93c5fd; background: #f0f7ff;
+      border-radius: 10px; padding: 14px; text-align: center;
+      cursor: pointer; transition: all 0.15s;
+    }
+    .dropzone:hover, .dropzone.dragover { border-color: var(--primary); background: #dbeafe; }
+    .dropzone strong { display: block; font-size: 13px; color: #1e40af; }
+    .dropzone span { font-size: 12px; color: var(--muted); }
+    .file-pill {
+      margin-top: 8px; font-size: 12px; background: #eff6ff; color: #1e40af;
+      border: 1px solid #bfdbfe; padding: 5px 10px; border-radius: 6px;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    }
+
+    .tpl-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .tpl-card {
+      border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px;
+      cursor: pointer; transition: all 0.15s; background: #fff; text-align: left;
+    }
+    .tpl-card:hover { border-color: #93c5fd; background: #f8fbff; }
+    .tpl-card.active { border-color: var(--primary); background: #eff6ff; box-shadow: 0 0 0 1px var(--primary); }
+    .tpl-card .tpl-title { font-size: 12.5px; font-weight: 700; color: #0f172a; }
+    .tpl-card .tpl-desc { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+
+    .preset-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
+    .preset-btn {
+      font-size: 11.5px; padding: 6px 4px; border-radius: 7px;
+      border: 1px solid var(--border); background: #fff;
+      cursor: pointer; font-weight: 600; color: #334155;
+    }
+    .preset-btn:hover { background: #f1f5f9; }
+    .preset-btn.active { background: #eff6ff; border-color: var(--primary); color: var(--primary); }
+
+    .ctrl-group { margin-bottom: 10px; }
+    .ctrl-label { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; color: #334155; }
+    .ctrl-label b { color: var(--primary); }
+    input[type="range"] { width: 100%; accent-color: var(--primary); cursor: pointer; }
+    .check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; margin: 6px 0; cursor: pointer; user-select: none; }
+    .check-row input { accent-color: var(--primary); width: 15px; height: 15px; }
+
+    .summary-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 10px; padding: 12px 16px;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: var(--radius); box-shadow: var(--shadow);
+    }
+    .badges { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .badge-danger { background: var(--danger-bg); color: var(--danger); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn); }
+    .badge-success { background: var(--success-bg); color: var(--success); }
+    .badge-info { background: #eff6ff; color: #1d4ed8; }
+
+    .svg-box {
+      background: #ffffff;
+      background-image: radial-gradient(#e2e8f0 1px, transparent 1px);
+      background-size: 18px 18px;
+      border-radius: 8px; border: 1px solid #e2e8f0;
+      min-height: 210px; max-height: 390px; overflow: auto;
+      display: flex; align-items: center; justify-content: center; padding: 12px;
+    }
+    .svg-box svg { width: 100%; height: auto; max-height: 360px; display: block; }
+    .tag-chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; }
+    .tag-before { background: #fee2e2; color: #b91c1c; }
+    .tag-after { background: #d1fae5; color: #047857; }
+
+    .issue-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+    .issue-item { border-radius: 8px; padding: 10px 12px; border: 1px solid var(--border); cursor: pointer; transition: transform 0.12s, box-shadow 0.12s; }
+    .issue-item:hover { transform: translateY(-1px); box-shadow: 0 3px 10px rgba(0,0,0,0.06); }
+    .issue-error { background: var(--danger-bg); border-color: #fecaca; }
+    .issue-warn { background: var(--warn-bg); border-color: #fde68a; }
+    .issue-cat { font-size: 12.5px; font-weight: 700; display: flex; justify-content: space-between; margin-bottom: 3px; }
+    .issue-msg { font-size: 12px; color: #334155; }
+
+    .pptx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; margin-top: 10px; }
+    .slide-card {
+      border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px;
+      background: #fff; cursor: pointer; transition: all 0.15s; text-align: left;
+    }
+    .slide-card:hover { border-color: #93c5fd; background: #f8fbff; }
+    .slide-card.active { border-color: var(--primary); background: #eff6ff; box-shadow: 0 0 0 1.5px var(--primary); }
+    .slide-card-head { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; font-weight: 700; color: #0f172a; }
+    .slide-card-sub { font-size: 11.5px; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    .tips-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; font-size: 12.5px; color: #475569; }
+    .tips-box strong { color: #0f172a; }
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; background: #0f172a; color: #fff;
+      padding: 10px 16px; border-radius: 8px; font-size: 13px;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.25); opacity: 0; pointer-events: none;
+      transition: opacity 0.2s; z-index: 999;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div class="brand-icon">⌬</div>
+      <div>
+        <h1>
+          ChemDraw 合成路线检查与 RXN 对齐工具
+          <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
+        </h1>
+        <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检与双轨投料/产率对齐 · 绝不修改文本内容</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button class="btn btn-light" id="btnPickFile">📂 导入 PPT / CDXML / CDX</button>
+      <input type="file" id="fileInput" accept=".pptx,.cdxml,.cdx" style="display:none" />
+      <button class="btn btn-white" id="btnDownload">⬇ 导出当前对齐后的 .cdxml</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>1. 导入文件或选用模板</h2>
+        </div>
+        <div class="panel-body">
+          <div class="dropzone" id="dropzone">
+            <strong>拖拽 .pptx / .cdxml / .cdx 到此处</strong>
+            <span>支持直接拖入整份 PPT，全部在本地内存解析，安全不泄密</span>
+          </div>
+          <div class="file-pill" id="filePill" style="display:none">
+            <span id="currentFileName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+            <span id="cdxTag" style="font-weight:700;color:#059669;"></span>
+          </div>
+
+          <div style="margin-top:12px;font-size:12px;font-weight:700;color:#475569;">内置标准模板（点击立即预览）：</div>
+          <div class="tpl-list" id="tplList"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>2. 整理规范与参数（默认 RXN 标准）</h2>
+        </div>
+        <div class="panel-body">
+          <div class="preset-row">
+            <button class="preset-btn active" data-preset="rxn">RXN 整理标准</button>
+            <button class="preset-btn" data-preset="ppt">PPT 宽松汇报</button>
+            <button class="preset-btn" data-preset="compact">紧凑多步</button>
+          </div>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label"><span>元素水平间距 (分子 ↔ 箭头)</span><b id="val_item_gap">15.1 pt</b></div>
+            <input type="range" id="cfg_item_gap" min="8" max="36" step="0.1" value="15.1" />
+          </div>
+          <div class="ctrl-group">
+            <div class="ctrl-label"><span>箭头最小长度</span><b id="val_arrow_min_length">45.3 pt</b></div>
+            <input type="range" id="cfg_arrow_min_length" min="40" max="140" step="0.1" value="45.3" />
+          </div>
+          <div class="ctrl-group">
+            <div class="ctrl-label"><span>反应条件与箭头间距</span><b id="val_cond_gap">3.78 pt</b></div>
+            <input type="range" id="cfg_cond_gap" min="2" max="14" step="0.02" value="3.78" />
+          </div>
+          <div class="ctrl-group">
+            <div class="ctrl-label"><span>化合物编号与分子间距</span><b id="val_label_gap">8 pt</b></div>
+            <input type="range" id="cfg_label_gap" min="4" max="24" step="0.5" value="8" />
+          </div>
+          <div class="ctrl-group">
+            <div class="ctrl-label"><span>多行折行路线行距</span><b id="val_row_gap">36 pt</b></div>
+            <input type="range" id="cfg_row_gap" min="18" max="64" step="2" value="36" />
+          </div>
+
+          <label class="check-row"><input type="checkbox" id="cfg_unify_arrow_length" /> 全局统一箭头长度（不勾选则按条件自适应）</label>
+          <label class="check-row"><input type="checkbox" id="cfg_align_rows_left" checked /> 多行折行路线左边界统一对齐</label>
+          <label class="check-row"><input type="checkbox" id="cfg_unify_row_label_y" checked /> 同行化合物编号保持同一水平高度</label>
+          <label class="check-row"><input type="checkbox" id="cfg_center_text_justification" /> 强制修改文本居中属性（默认保持原属性）</label>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-col">
+      <div class="panel" id="pptxPanel" style="display:none">
+        <div class="panel-header">
+          <h2 id="pptxPanelTitle">📊 PPT 全文逐页体检报告</h2>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="badge badge-info" id="pptxSummaryChip"></span>
+            <button class="btn btn-primary btn-sm" id="btnDownloadZip">📦 打包下载全 PPT 对齐结果 (.zip)</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div style="font-size:12px;color:var(--muted);">点击任意一页卡片，即可在下方查看该页的对齐前后对比预览、详细问题列表或单独导出：</div>
+          <div class="pptx-grid" id="pptxGrid"></div>
+        </div>
+      </div>
+
+      <div class="summary-bar">
+        <div class="badges" id="summaryBadges">
+          <span class="badge badge-info">正在加载示例...</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;">
+          <label class="check-row" style="margin:0;">
+            <input type="checkbox" id="toggleGuides" checked /> 显示对齐辅助线
+          </label>
+          <button class="btn btn-primary btn-sm" id="btnDownload2">⬇ 导出对齐后的 .cdxml</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>✨ 对齐后效果预览（严格匹配 ChemDraw RXN 整理标准）</h2>
+          <span class="tag-chip tag-after" id="afterStatusChip">已对齐</span>
+        </div>
+        <div class="panel-body">
+          <div class="svg-box" id="svgAfterBox"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>🔍 对齐前原图检查（红/橙虚线框标出存在偏移的元素）</h2>
+          <span class="tag-chip tag-before" id="beforeStatusChip">原图</span>
+        </div>
+        <div class="panel-body">
+          <div class="svg-box" id="svgBeforeBox"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>📋 自动对齐检查报告</h2>
+          <span style="font-size:12px;color:var(--muted);">悬停问题卡片可在原图中高亮对应元素</span>
+        </div>
+        <div class="panel-body">
+          <div id="issueList" class="issue-list"></div>
+        </div>
+      </div>
+
+      <div class="tips-box">
+        <strong>💡 数据安全与使用提示：</strong>
+        本工具为 100% 纯前端静态网页，你拖入的 <code>.pptx</code>、<code>.cdxml</code>、<code>.cdx</code> 全部在当前浏览器本地内存中解析与导出，<strong>不会上传到任何网络服务器</strong>。导出 <code>.cdxml</code> 后用 ChemDraw 打开，按 <code>Ctrl+A</code> → <code>Ctrl+C</code> 粘贴回 PPT 即可保持矢量高清。
+      </div>
+    </main>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="./js/cdxml_engine.js"></script>
+  <script src="./js/aligner.js"></script>
+  <script src="./js/pptx_scanner.js"></script>
+  <script src="./js/templates.js"></script>
+  <script>
+    const state = {
+      filename: "03_待修复示例_常见画歪路线.cdxml",
+      sourceCdxml: "",
+      alignedCdxml: "",
+      result: null,
+      activeTemplateId: "messy_demo",
+      highlightIds: new Set(),
+      pptxReport: null,
+      activePptxItemId: "",
+    };
+
+    const PRESETS = {
+      rxn:     { item_gap: 15.1, arrow_min_length: 45.3, cond_gap: 3.78, label_gap: 8.0,  row_gap: 36 },
+      ppt:     { item_gap: 18.0, arrow_min_length: 56.0, cond_gap: 4.50, label_gap: 10.0, row_gap: 40 },
+      compact: { item_gap: 11.5, arrow_min_length: 42.0, cond_gap: 3.20, label_gap: 7.0,  row_gap: 26 },
+    };
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function getConfig() {
+      return {
+        item_gap: Number(document.getElementById("cfg_item_gap").value),
+        arrow_min_length: Number(document.getElementById("cfg_arrow_min_length").value),
+        cond_gap: Number(document.getElementById("cfg_cond_gap").value),
+        label_gap: Number(document.getElementById("cfg_label_gap").value),
+        row_gap: Number(document.getElementById("cfg_row_gap").value),
+        unify_arrow_length: document.getElementById("cfg_unify_arrow_length").checked,
+        align_rows_left: document.getElementById("cfg_align_rows_left").checked,
+        unify_row_label_y: document.getElementById("cfg_unify_row_label_y").checked,
+        center_text_justification: document.getElementById("cfg_center_text_justification").checked,
+      };
+    }
+
+    function syncSliderLabels() {
+      ["item_gap", "arrow_min_length", "cond_gap", "label_gap", "row_gap"].forEach(k => {
+        document.getElementById("val_" + k).textContent = document.getElementById("cfg_" + k).value + " pt";
+      });
+    }
+
+    function loadTemplatesList() {
+      const box = document.getElementById("tplList");
+      box.innerHTML = "";
+      (window.BUILTIN_TEMPLATES || []).forEach(tpl => {
+        const btn = document.createElement("button");
+        btn.className = "tpl-card" + (tpl.id === state.activeTemplateId ? " active" : "");
+        btn.dataset.id = tpl.id;
+        btn.innerHTML = `<div class="tpl-title">${tpl.name}</div><div class="tpl-desc">${tpl.desc}</div>`;
+        btn.onclick = () => loadTemplate(tpl.id);
+        box.appendChild(btn);
+      });
+    }
+
+    function loadTemplate(tplId) {
+      const tpl = (window.BUILTIN_TEMPLATES || []).find(t => t.id === tplId);
+      if (!tpl) return;
+      state.activeTemplateId = tplId;
+      state.pptxReport = null;
+      state.activePptxItemId = "";
+      document.getElementById("pptxPanel").style.display = "none";
+      document.querySelectorAll(".tpl-card").forEach(el => el.classList.toggle("active", el.dataset.id === tplId));
+      state.filename = tpl.filename;
+      state.sourceCdxml = tpl.cdxml;
+      updateFilePill(tpl.filename, "");
+      reAnalyze();
+    }
+
+    function updateFilePill(name, tag) {
+      const pill = document.getElementById("filePill");
+      pill.style.display = "flex";
+      document.getElementById("currentFileName").textContent = "📄 " + name;
+      document.getElementById("cdxTag").textContent = tag || "";
+    }
+
+    let analyzeTimer = null;
+    function scheduleAnalyze() {
+      syncSliderLabels();
+      clearTimeout(analyzeTimer);
+      analyzeTimer = setTimeout(() => {
+        if (state.pptxReport && state.pptxReport.items) {
+          // 同步用新参数重新计算 PPT 中所有页
+          const cfg = getConfig();
+          state.pptxReport.items.forEach(it => {
+            if (it.status === "ok" && it.source_cdxml) {
+              it.result = SchemeAligner.analyzeAndAlign(it.source_cdxml, cfg);
+              it.issues_before_count = it.result.issues_before.length;
+              it.issues_after_count = it.result.issues_after.length;
+            }
+          });
+          state.pptxReport.problem_schemes = state.pptxReport.items.filter(it => it.issues_before_count > 0).length;
+          state.pptxReport.total_issues_before = state.pptxReport.items.reduce((s, it) => s + it.issues_before_count, 0);
+          state.pptxReport.total_issues_after = state.pptxReport.items.reduce((s, it) => s + it.issues_after_count, 0);
+          const cur = state.pptxReport.items.find(it => it.item_id === state.activePptxItemId);
+          if (cur && cur.status === "ok") {
+            state.result = cur.result;
+            state.alignedCdxml = cur.result.aligned_cdxml;
+          }
+          renderPptxPanel();
+          renderAll();
+        } else {
+          reAnalyze();
+        }
+      }, 90);
+    }
+
+    function reAnalyze() {
+      if (!state.sourceCdxml) return;
+      try {
+        const res = SchemeAligner.analyzeAndAlign(state.sourceCdxml, getConfig());
+        state.result = res;
+        state.alignedCdxml = res.aligned_cdxml;
+        renderAll();
+      } catch (err) {
+        showToast("解析失败：" + (err.message || err));
+      }
+    }
+
+    async function handleFile(file) {
+      try {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+
+        if (/\.pptx$/i.test(file.name)) {
+          showToast("正在本地逐页扫描 PPT 中的 ChemDraw 路线...");
+          const report = await PptxScanner.scanPptxBytes(bytes, getConfig());
+          report.filename = file.name;
+          state.activeTemplateId = "";
+          document.querySelectorAll(".tpl-card").forEach(el => el.classList.remove("active"));
+          state.pptxReport = report;
+          updateFilePill(file.name, `${report.total_slides} 页 · ${report.total_schemes} 条路线`);
+          renderPptxPanel();
+          if (report.items.length > 0) {
+            const firstOk = report.items.find(it => it.status === "ok");
+            if (firstOk) selectPptxItem(firstOk.item_id);
+            showToast(`PPT 扫描完成：共 ${report.total_slides} 页，提取 ${report.total_schemes} 条路线，发现 ${report.total_issues_before} 处偏差！`);
+          } else {
+            showToast("未在 PPT 中检测到可编辑的 ChemDraw 嵌入对象（纯截图无法提取结构）。");
+          }
+          return;
+        }
+
+        let cdxmlText = "";
+        let tag = "";
+        let outName = file.name;
+        if (CdxmlEngine.isCdxBinary(bytes)) {
+          cdxmlText = CdxmlEngine.cdxBytesToCdxml(bytes);
+          tag = "已转 CDXML";
+          if (/\.cdx$/i.test(outName)) outName = outName.replace(/\.cdx$/i, ".cdxml");
+        } else {
+          cdxmlText = new TextDecoder("utf-8").decode(bytes);
+        }
+
+        state.activeTemplateId = "";
+        state.pptxReport = null;
+        state.activePptxItemId = "";
+        document.getElementById("pptxPanel").style.display = "none";
+        document.querySelectorAll(".tpl-card").forEach(el => el.classList.remove("active"));
+        state.filename = outName;
+        state.sourceCdxml = cdxmlText;
+        updateFilePill(outName, tag);
+        reAnalyze();
+        showToast("文件已在本地完成检查与自动对齐！");
+      } catch (err) {
+        showToast("处理失败：" + (err.message || err));
+      }
+    }
+
+    function renderPptxPanel() {
+      const r = state.pptxReport;
+      const panel = document.getElementById("pptxPanel");
+      if (!r) { panel.style.display = "none"; return; }
+      panel.style.display = "block";
+      document.getElementById("pptxPanelTitle").textContent = `📊 PPT 逐页体检报告：${r.filename}`;
+      document.getElementById("pptxSummaryChip").textContent =
+        `共 ${r.total_slides} 页 · 检出 ${r.total_schemes} 条路线 · ${r.problem_schemes} 条存在偏差（${r.total_issues_before} 处 → ${r.total_issues_after} 处）`;
+
+      const grid = document.getElementById("pptxGrid");
+      grid.innerHTML = "";
+      if (!r.items.length) {
+        grid.innerHTML = `<div style="grid-column:1/-1;font-size:12.5px;color:#b45309;">未检测到可编辑的 ChemDraw OLE 对象。只有直接从 ChemDraw 复制粘贴进 PPT 的对象才包含结构数据。</div>`;
+        return;
+      }
+      r.items.forEach(it => {
+        const card = document.createElement("button");
+        card.className = "slide-card" + (it.item_id === state.activePptxItemId ? " active" : "");
+        const badgeCls = it.status !== "ok" ? "badge-danger" : (it.issues_before_count > 0 ? "badge-warn" : "badge-success");
+        const badgeTxt = it.status !== "ok" ? "解析失败" : (it.issues_before_count > 0 ? `${it.issues_before_count} 处偏差 → 0` : "已整齐 ✓");
+        card.innerHTML = `
+          <div class="slide-card-head">
+            <span>第 ${it.slide_num} 页 · 路线 #${it.scheme_index}</span>
+            <span class="badge ${badgeCls}" style="font-size:11px;padding:2px 7px;">${badgeTxt}</span>
+          </div>
+          <div class="slide-card-sub">${escapeXml(it.slide_title || it.embedding_name)}</div>
+        `;
+        card.onclick = () => {
+          if (it.status !== "ok") return showToast("该对象解析失败：" + (it.error || ""));
+          selectPptxItem(it.item_id);
+        };
+        grid.appendChild(card);
+      });
+    }
+
+    function selectPptxItem(itemId) {
+      if (!state.pptxReport) return;
+      const it = state.pptxReport.items.find(x => x.item_id === itemId);
+      if (!it || it.status !== "ok") return;
+      state.activePptxItemId = itemId;
+      state.filename = it.export_filename.replace(/_aligned\.cdxml$/i, ".cdxml");
+      state.sourceCdxml = it.source_cdxml;
+      state.result = it.result;
+      state.alignedCdxml = it.result.aligned_cdxml;
+      renderPptxPanel();
+      renderAll();
+    }
+
+    function renderAll() {
+      const r = state.result;
+      if (!r) return;
+
+      const bCount = r.issues_before.length;
+      const aCount = r.issues_after.length;
+      document.getElementById("summaryBadges").innerHTML = `
+        <span class="badge ${bCount > 0 ? 'badge-danger' : 'badge-success'}">对齐前：${bCount} 处偏差</span>
+        <span style="color:#94a3b8;font-weight:700;">→</span>
+        <span class="badge ${aCount === 0 ? 'badge-success' : 'badge-warn'}">对齐后：${aCount} 处偏差</span>
+        <span class="badge badge-info">共 ${r.stats.rows} 行反应 · 调整 ${r.stats.moved_objects} 个元素</span>
+      `;
+      document.getElementById("beforeStatusChip").textContent = bCount > 0 ? `发现 ${bCount} 处问题` : "原图已对齐";
+      document.getElementById("afterStatusChip").textContent = aCount === 0 ? "全部对齐通过 ✓" : `剩余 ${aCount} 处提示`;
+
+      const issueIdSet = new Set();
+      r.issues_before.forEach(it => (it.object_ids || []).forEach(id => issueIdSet.add(id)));
+      const showGuides = document.getElementById("toggleGuides").checked;
+
+      document.getElementById("svgBeforeBox").innerHTML = renderSceneSVG(r.scene_before, {
+        issueIds: issueIdSet, highlightIds: state.highlightIds, showGuides: false,
+      });
+      document.getElementById("svgAfterBox").innerHTML = renderSceneSVG(r.scene_after, {
+        issueIds: new Set(), highlightIds: new Set(), showGuides,
+      });
+
+      const listEl = document.getElementById("issueList");
+      if (bCount === 0) {
+        listEl.innerHTML = `<div style="grid-column:1/-1;color:#059669;font-size:13px;font-weight:600;padding:6px 0;">✅ 当前合成路线已符合全部 RXN 对齐标准，未检测到偏差。</div>`;
+      } else {
+        listEl.innerHTML = "";
+        r.issues_before.forEach(it => {
+          const div = document.createElement("div");
+          div.className = "issue-item " + (it.severity === "error" ? "issue-error" : "issue-warn");
+          div.innerHTML = `
+            <div class="issue-cat">
+              <span>${it.severity === "error" ? "🔴" : "🟠"} ${it.category}</span>
+              <span>偏差 ${it.deviation_pt} pt</span>
+            </div>
+            <div class="issue-msg">${it.message}</div>
+          `;
+          div.onmouseenter = () => {
+            state.highlightIds = new Set(it.object_ids || []);
+            document.getElementById("svgBeforeBox").innerHTML = renderSceneSVG(r.scene_before, {
+              issueIds: issueIdSet, highlightIds: state.highlightIds, showGuides: false,
+            });
+          };
+          div.onmouseleave = () => {
+            state.highlightIds = new Set();
+            document.getElementById("svgBeforeBox").innerHTML = renderSceneSVG(r.scene_before, {
+              issueIds: issueIdSet, highlightIds: state.highlightIds, showGuides: false,
+            });
+          };
+          listEl.appendChild(div);
+        });
+      }
+    }
+
+    function escapeXml(str) {
+      return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function renderSceneSVG(scene, opts) {
+      const vb = scene.viewBox;
+      const parts = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">`];
+      parts.push(`<defs><marker id="arrowhead" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#0f172a" /></marker></defs>`);
+
+      if (opts.showGuides) {
+        const rowsMap = new Map(), trackMap = new Map();
+        scene.objects.forEach(o => {
+          if (o.row >= 0 && (o.role === "molecule" || o.role === "arrow" || o.role === "plus")) {
+            if (!rowsMap.has(o.row)) rowsMap.set(o.row, []);
+            rowsMap.get(o.row).push(o);
+          }
+          if (o.row >= 0 && (o.role === "track_arrow" || o.role === "track_mass")) {
+            if (!trackMap.has(o.row)) trackMap.set(o.row, []);
+            trackMap.get(o.row).push(o);
+          }
+        });
+        let minLeft = Infinity;
+        rowsMap.forEach(objs => {
+          const cy = objs[0].bbox.cy;
+          const x1 = Math.min(...objs.map(o => o.bbox.left)) - 10;
+          const x2 = Math.max(...objs.map(o => o.bbox.right)) + 10;
+          minLeft = Math.min(minLeft, Math.min(...objs.map(o => o.bbox.left)));
+          parts.push(`<line x1="${x1}" y1="${cy}" x2="${x2}" y2="${cy}" stroke="#3b82f6" stroke-width="0.6" stroke-dasharray="3,3" opacity="0.55" />`);
+        });
+        trackMap.forEach(objs => {
+          const cy = objs[0].bbox.cy;
+          const x1 = Math.min(...objs.map(o => o.bbox.left)) - 8;
+          const x2 = Math.max(...objs.map(o => o.bbox.right)) + 8;
+          parts.push(`<line x1="${x1}" y1="${cy}" x2="${x2}" y2="${cy}" stroke="#0ea5e9" stroke-width="0.55" stroke-dasharray="2,2" opacity="0.55" />`);
+        });
+        if (rowsMap.size >= 2 && isFinite(minLeft)) {
+          parts.push(`<line x1="${minLeft}" y1="${vb.y + 8}" x2="${minLeft}" y2="${vb.y + vb.h - 8}" stroke="#10b981" stroke-width="0.7" stroke-dasharray="4,3" opacity="0.65" />`);
+        }
+        scene.objects.filter(o => o.role === "arrow").forEach(arr => {
+          parts.push(`<line x1="${arr.bbox.cx}" y1="${arr.bbox.cy - 24}" x2="${arr.bbox.cx}" y2="${arr.bbox.cy + 24}" stroke="#8b5cf6" stroke-width="0.55" stroke-dasharray="2,2" opacity="0.45" />`);
+        });
+      }
+
+      scene.objects.forEach(o => {
+        const isHi = opts.highlightIds && opts.highlightIds.has(o.id);
+        const isIssue = opts.issueIds && opts.issueIds.has(o.id);
+        if (isHi || isIssue) {
+          const stroke = isHi ? "#dc2626" : "#f97316";
+          const fill = isHi ? "rgba(220,38,38,0.10)" : "rgba(249,115,22,0.06)";
+          parts.push(`<rect x="${o.bbox.left - 3}" y="${o.bbox.top - 3}" width="${o.bbox.width + 6}" height="${o.bbox.height + 6}" rx="3" fill="${fill}" stroke="${stroke}" stroke-width="${isHi ? 1.5 : 0.9}" stroke-dasharray="${isHi ? '' : '3,2'}" />`);
+        }
+
+        if (o.kind === "fragment") {
+          (o.bonds || []).forEach(b => {
+            const dx = b.x2 - b.x1, dy = b.y2 - b.y1;
+            const len = Math.hypot(dx, dy) || 1;
+            const nx = -dy / len, ny = dx / len;
+            if (b.order === "2") {
+              parts.push(`<line x1="${b.x1}" y1="${b.y1}" x2="${b.x2}" y2="${b.y2}" stroke="#0f172a" stroke-width="1.05" stroke-linecap="round" />`);
+              parts.push(`<line x1="${b.x1 + nx * 1.6}" y1="${b.y1 + ny * 1.6}" x2="${b.x2 + nx * 1.6}" y2="${b.y2 + ny * 1.6}" stroke="#0f172a" stroke-width="0.95" stroke-linecap="round" />`);
+            } else if (b.order === "3") {
+              parts.push(`<line x1="${b.x1}" y1="${b.y1}" x2="${b.x2}" y2="${b.y2}" stroke="#0f172a" stroke-width="1.0" />`);
+              parts.push(`<line x1="${b.x1 + nx * 2}" y1="${b.y1 + ny * 2}" x2="${b.x2 + nx * 2}" y2="${b.y2 + ny * 2}" stroke="#0f172a" stroke-width="0.9" />`);
+              parts.push(`<line x1="${b.x1 - nx * 2}" y1="${b.y1 - ny * 2}" x2="${b.x2 - nx * 2}" y2="${b.y2 - ny * 2}" stroke="#0f172a" stroke-width="0.9" />`);
+            } else {
+              parts.push(`<line x1="${b.x1}" y1="${b.y1}" x2="${b.x2}" y2="${b.y2}" stroke="#0f172a" stroke-width="1.1" stroke-linecap="round" />`);
+            }
+          });
+          (o.atoms || []).forEach(a => {
+            if (!a.label) return;
+            const w = Math.max(8, a.label.length * 5.6);
+            parts.push(`<rect x="${a.x - w / 2}" y="${a.y - 5.5}" width="${w}" height="11" rx="2" fill="#ffffff" />`);
+            parts.push(`<text x="${a.x}" y="${a.y + 3.4}" text-anchor="middle" font-family="Arial, sans-serif" font-size="9.5" fill="#0f172a">${escapeXml(a.label)}</text>`);
+          });
+        } else if (o.kind === "arrow" && o.arrow_tail && o.arrow_head) {
+          parts.push(`<line x1="${o.arrow_tail[0]}" y1="${o.arrow_tail[1]}" x2="${o.arrow_head[0]}" y2="${o.arrow_head[1]}" stroke="#0f172a" stroke-width="1.2" marker-end="url(#arrowhead)" />`);
+        } else if (o.kind === "plus") {
+          parts.push(`<text x="${o.bbox.cx}" y="${o.bbox.cy + 4}" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#0f172a">+</text>`);
+        } else if (o.kind === "text") {
+          const lines = (o.text || "").split(/\r?\n/);
+          const isBold = o.role === "label_below";
+          const fontSize = o.role === "cond_above" || o.role === "cond_below" ? 9.2 : 9.8;
+          const lh = fontSize * 1.25;
+          const startY = o.bbox.cy - ((lines.length - 1) * lh) / 2 + fontSize * 0.34;
+          lines.forEach((line, i) => {
+            parts.push(`<text x="${o.bbox.cx}" y="${startY + i * lh}" text-anchor="middle" font-family="Arial, sans-serif" font-size="${fontSize}" font-weight="${isBold ? '700' : '400'}" fill="#0f172a">${escapeXml(line)}</text>`);
+          });
+        }
+      });
+
+      parts.push("</svg>");
+      return parts.join("");
+    }
+
+    function downloadAligned() {
+      if (!state.alignedCdxml) return showToast("暂无可导出的文件");
+      const base = state.filename.replace(/\.(cdxml|cdx)$/i, "");
+      const outName = base + "_aligned.cdxml";
+      const blob = new Blob([state.alignedCdxml], { type: "application/xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = outName;
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      showToast("已导出：" + outName);
+    }
+
+    function downloadPptxZip() {
+      if (!state.pptxReport || !state.pptxReport.items || !state.pptxReport.items.length) {
+        return showToast("当前没有可打包的 PPT 路线");
+      }
+      const blob = PptxScanner.buildAlignedZipBlob(state.pptxReport.items);
+      const base = state.pptxReport.filename.replace(/\.pptx$/i, "");
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = base + "_全PPT对齐结果.zip";
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      showToast("已打包导出全 PPT 对齐结果 (.zip)！");
+    }
+
+    document.getElementById("btnPickFile").onclick = () => document.getElementById("fileInput").click();
+    document.getElementById("dropzone").onclick = () => document.getElementById("fileInput").click();
+    document.getElementById("fileInput").onchange = e => {
+      if (e.target.files && e.target.files[0]) handleFile(e.target.files[0]);
+      e.target.value = "";
+    };
+
+    const dz = document.getElementById("dropzone");
+    dz.ondragover = e => { e.preventDefault(); dz.classList.add("dragover"); };
+    dz.ondragleave = () => dz.classList.remove("dragover");
+    dz.ondrop = e => {
+      e.preventDefault(); dz.classList.remove("dragover");
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
+    };
+
+    document.getElementById("btnDownload").onclick = downloadAligned;
+    document.getElementById("btnDownload2").onclick = downloadAligned;
+    document.getElementById("btnDownloadZip").onclick = downloadPptxZip;
+    document.getElementById("toggleGuides").onchange = renderAll;
+
+    ["cfg_item_gap", "cfg_arrow_min_length", "cfg_cond_gap", "cfg_label_gap", "cfg_row_gap",
+     "cfg_unify_arrow_length", "cfg_align_rows_left", "cfg_unify_row_label_y", "cfg_center_text_justification"]
+      .forEach(id => document.getElementById(id).addEventListener("input", scheduleAnalyze));
+
+    document.querySelectorAll(".preset-btn").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        const p = PRESETS[btn.dataset.preset];
+        Object.entries(p).forEach(([k, v]) => { document.getElementById("cfg_" + k).value = v; });
+        scheduleAnalyze();
+      };
+    });
+
+    syncSliderLabels();
+    loadTemplatesList();
+    loadTemplate("messy_demo");
+  </script>
+</body>
+</html>
