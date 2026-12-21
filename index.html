@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ChemDraw 合成路线检查与 RXN 对齐工具（在线纯前端版）</title>
+  <title>ChemDraw 合成路线检查与 RXN 对齐工具</title>
   <style>
     :root {
       --bg: #f4f6fb;
@@ -70,14 +70,17 @@
     .btn-white:hover { background: #eff6ff; }
     .btn-primary { background: var(--primary); color: #fff; }
     .btn-primary:hover { background: var(--primary-hover); }
+    .btn-outline { background: #fff; color: #334155; border-color: var(--border); }
+    .btn-outline:hover { background: #f8fafc; border-color: #cbd5e1; }
     .btn-sm { padding: 5px 10px; font-size: 12px; }
+    .btn-xs { padding: 3px 8px; font-size: 11.5px; }
 
     .layout {
-      display: grid; grid-template-columns: 340px 1fr;
+      display: grid; grid-template-columns: 380px 1fr;
       gap: 18px; padding: 18px 22px 28px;
-      max-width: 1680px; margin: 0 auto;
+      max-width: 1720px; margin: 0 auto;
     }
-    @media (max-width: 1080px) { .layout { grid-template-columns: 1fr; } }
+    @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
     .panel {
       background: var(--card); border: 1px solid var(--border);
       border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden;
@@ -92,30 +95,47 @@
     .sidebar { display: flex; flex-direction: column; gap: 14px; }
     .main-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 
+    /* 加大版拖拽上传框 */
     .dropzone {
-      border: 2px dashed #93c5fd; background: #f0f7ff;
-      border-radius: 10px; padding: 14px; text-align: center;
-      cursor: pointer; transition: all 0.15s;
+      border: 2.5px dashed #60a5fa;
+      background: linear-gradient(180deg, #eff6ff 0%, #f8fbff 100%);
+      border-radius: 12px;
+      padding: 36px 18px;
+      min-height: 175px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.16s ease;
     }
-    .dropzone:hover, .dropzone.dragover { border-color: var(--primary); background: #dbeafe; }
-    .dropzone strong { display: block; font-size: 13px; color: #1e40af; }
-    .dropzone span { font-size: 12px; color: var(--muted); }
+    .dropzone:hover, .dropzone.dragover {
+      border-color: var(--primary);
+      background: #dbeafe;
+      transform: translateY(-1px);
+      box-shadow: 0 6px 18px rgba(37, 99, 235, 0.12);
+    }
+    .dropzone-icon { font-size: 36px; line-height: 1; }
+    .dropzone strong { display: block; font-size: 15px; color: #1e3a8a; }
+    .dropzone span { font-size: 12.5px; color: #475569; max-width: 280px; }
+    .dropzone-formats {
+      margin-top: 4px;
+      display: flex; gap: 6px; flex-wrap: wrap; justify-content: center;
+    }
+    .fmt-tag {
+      font-size: 11px; font-weight: 700;
+      padding: 2px 8px; border-radius: 999px;
+      background: #fff; border: 1px solid #bfdbfe; color: #1d4ed8;
+    }
     .file-pill {
-      margin-top: 8px; font-size: 12px; background: #eff6ff; color: #1e40af;
-      border: 1px solid #bfdbfe; padding: 5px 10px; border-radius: 6px;
+      margin-top: 10px; font-size: 12px; background: #eff6ff; color: #1e40af;
+      border: 1px solid #bfdbfe; padding: 6px 10px; border-radius: 7px;
       display: flex; align-items: center; justify-content: space-between; gap: 6px;
     }
 
-    .tpl-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-    .tpl-card {
-      border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px;
-      cursor: pointer; transition: all 0.15s; background: #fff; text-align: left;
-    }
-    .tpl-card:hover { border-color: #93c5fd; background: #f8fbff; }
-    .tpl-card.active { border-color: var(--primary); background: #eff6ff; box-shadow: 0 0 0 1px var(--primary); }
-    .tpl-card .tpl-title { font-size: 12.5px; font-weight: 700; color: #0f172a; }
-    .tpl-card .tpl-desc { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-
+    /* 参数控制区 */
     .preset-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 12px; }
     .preset-btn {
       font-size: 11.5px; padding: 6px 4px; border-radius: 7px;
@@ -125,12 +145,35 @@
     .preset-btn:hover { background: #f1f5f9; }
     .preset-btn.active { background: #eff6ff; border-color: var(--primary); color: var(--primary); }
 
-    .ctrl-group { margin-bottom: 10px; }
-    .ctrl-label { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; color: #334155; }
-    .ctrl-label b { color: var(--primary); }
-    input[type="range"] { width: 100%; accent-color: var(--primary); cursor: pointer; }
+    .ctrl-group { margin-bottom: 11px; }
+    .ctrl-label {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; margin-bottom: 4px; color: #334155; gap: 6px;
+    }
+    .num-wrap { display: inline-flex; align-items: center; gap: 3px; }
+    .num-input {
+      width: 64px; padding: 2px 5px; font-size: 12px; font-weight: 700;
+      color: var(--primary); text-align: right;
+      border: 1px solid #cbd5e1; border-radius: 5px; background: #fff;
+    }
+    .num-input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,0.14); }
+    .unit-lbl { font-size: 11px; color: var(--muted); }
+    input[type="range"] { width: 100%; accent-color: var(--primary); cursor: pointer; margin: 0; }
     .check-row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; margin: 6px 0; cursor: pointer; user-select: none; }
     .check-row input { accent-color: var(--primary); width: 15px; height: 15px; }
+
+    /* Step 自动编号配置 */
+    .step-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;
+    }
+    .field-box label { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+    .text-input {
+      width: 100%; padding: 5px 8px; font-size: 12.5px;
+      border: 1px solid #cbd5e1; border-radius: 6px; background: #fff;
+    }
+    .text-input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,0.14); }
+    .step-sub-controls { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+    .step-sub-controls.disabled { opacity: 0.45; pointer-events: none; }
 
     .summary-bar {
       display: flex; align-items: center; justify-content: space-between;
@@ -150,10 +193,14 @@
       background-image: radial-gradient(#e2e8f0 1px, transparent 1px);
       background-size: 18px 18px;
       border-radius: 8px; border: 1px solid #e2e8f0;
-      min-height: 210px; max-height: 390px; overflow: auto;
+      min-height: 220px; max-height: 410px; overflow: auto;
       display: flex; align-items: center; justify-content: center; padding: 12px;
     }
-    .svg-box svg { width: 100%; height: auto; max-height: 360px; display: block; }
+    .svg-box svg { width: 100%; height: auto; max-height: 380px; display: block; }
+    .empty-state {
+      text-align: center; color: var(--muted); padding: 36px 20px;
+    }
+    .empty-state strong { display: block; font-size: 14px; color: #334155; margin-bottom: 6px; }
     .tag-chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; }
     .tag-before { background: #fee2e2; color: #b91c1c; }
     .tag-after { background: #d1fae5; color: #047857; }
@@ -196,7 +243,7 @@
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
         </h1>
-        <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检与双轨投料/产率对齐 · 绝不修改文本内容</p>
+        <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
     </div>
     <div class="top-actions">
@@ -208,28 +255,73 @@
 
   <div class="layout">
     <aside class="sidebar">
+      <!-- 1. 加大版文件导入框（已移除内置模板） -->
       <div class="panel">
         <div class="panel-header">
-          <h2>1. 导入文件或选用模板</h2>
+          <h2>1. 导入文件</h2>
         </div>
         <div class="panel-body">
           <div class="dropzone" id="dropzone">
-            <strong>拖拽 .pptx / .cdxml / .cdx 到此处</strong>
-            <span>支持直接拖入整份 PPT，全部在本地内存解析，安全不泄密</span>
+            <div class="dropzone-icon">📂</div>
+            <strong>拖拽文件到此处，或点击选择文件</strong>
+            <span>支持整份 PPT 自动逐页扫描提取 ChemDraw 路线，全部在本地内存处理</span>
+            <div class="dropzone-formats">
+              <span class="fmt-tag">.pptx</span>
+              <span class="fmt-tag">.cdxml</span>
+              <span class="fmt-tag">.cdx</span>
+            </div>
           </div>
           <div class="file-pill" id="filePill" style="display:none">
             <span id="currentFileName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
-            <span id="cdxTag" style="font-weight:700;color:#059669;"></span>
+            <span id="cdxTag" style="font-weight:700;color:#059669;flex-shrink:0;"></span>
           </div>
-
-          <div style="margin-top:12px;font-size:12px;font-weight:700;color:#475569;">内置标准模板（点击立即预览）：</div>
-          <div class="tpl-list" id="tplList"></div>
         </div>
       </div>
 
+      <!-- 2. 自动在箭头下方添加 Step 1 / Step 2... -->
       <div class="panel">
         <div class="panel-header">
-          <h2>2. 整理规范与参数（默认 RXN 标准）</h2>
+          <h2>2. 箭头下方自动添加步骤编号</h2>
+        </div>
+        <div class="panel-body">
+          <label class="check-row" style="margin-top:0;font-weight:700;color:#1e3a8a;">
+            <input type="checkbox" id="cfg_add_step_labels" /> 自动在每个反应箭头下方添加 Step 1, Step 2...
+          </label>
+          <div id="stepSubControls" class="step-sub-controls disabled">
+            <div class="step-grid">
+              <div class="field-box">
+                <label>步骤前缀（可自定义）</label>
+                <input type="text" class="text-input" id="cfg_step_prefix" value="Step " placeholder="如 Step 或 步骤 " />
+              </div>
+              <div class="field-box">
+                <label>起始序号</label>
+                <input type="number" class="text-input" id="cfg_step_start" min="1" max="999" step="1" value="1" />
+              </div>
+            </div>
+            <div class="ctrl-group" style="margin-top:10px;">
+              <div class="ctrl-label">
+                <span>步骤字号</span>
+                <span class="num-wrap"><input type="number" class="num-input" id="num_step_font_size" min="6" max="24" step="0.5" value="10" /><span class="unit-lbl">pt</span></span>
+              </div>
+              <input type="range" id="cfg_step_font_size" min="6" max="24" step="0.5" value="10" />
+            </div>
+            <div class="ctrl-group">
+              <div class="ctrl-label">
+                <span>与下方条件 / 箭头的间距</span>
+                <span class="num-wrap"><input type="number" class="num-input" id="num_step_gap" min="0" max="40" step="0.2" value="4" /><span class="unit-lbl">pt</span></span>
+              </div>
+              <input type="range" id="cfg_step_gap" min="0" max="40" step="0.2" value="4" />
+            </div>
+            <label class="check-row"><input type="checkbox" id="cfg_step_bold" checked /> 步骤文字加粗（PPT 汇报更醒目）</label>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. 大范围精细排版参数 -->
+      <div class="panel">
+        <div class="panel-header">
+          <h2>3. 精细排版参数（默认 RXN 标准）</h2>
+          <button class="btn btn-outline btn-xs" id="btnResetRxn">↺ 恢复默认</button>
         </div>
         <div class="panel-body">
           <div class="preset-row">
@@ -239,24 +331,75 @@
           </div>
 
           <div class="ctrl-group">
-            <div class="ctrl-label"><span>元素水平间距 (分子 ↔ 箭头)</span><b id="val_item_gap">15.1 pt</b></div>
-            <input type="range" id="cfg_item_gap" min="8" max="36" step="0.1" value="15.1" />
+            <div class="ctrl-label">
+              <span>元素水平间距 (分子 ↔ 箭头)</span>
+              <span class="num-wrap"><input type="number" class="num-input" id="num_item_gap" min="0" max="80" step="0.1" value="15.1" /><span class="unit-lbl">pt</span></span>
+            </div>
+            <input type="range" id="cfg_item_gap" min="0" max="80" step="0.1" value="15.1" />
           </div>
+
           <div class="ctrl-group">
-            <div class="ctrl-label"><span>箭头最小长度</span><b id="val_arrow_min_length">45.3 pt</b></div>
-            <input type="range" id="cfg_arrow_min_length" min="40" max="140" step="0.1" value="45.3" />
+            <div class="ctrl-label">
+              <span>箭头最小长度</span>
+              <span class="num-wrap"><input type="number" class="num-input" id="num_arrow_min_length" min="20" max="240" step="0.5" value="45.3" /><span class="unit-lbl">pt</span></span>
+            </div>
+            <input type="range" id="cfg_arrow_min_length" min="20" max="240" step="0.5" value="45.3" />
           </div>
+
           <div class="ctrl-group">
-            <div class="ctrl-label"><span>反应条件与箭头间距</span><b id="val_cond_gap">3.78 pt</b></div>
-            <input type="range" id="cfg_cond_gap" min="2" max="14" step="0.02" value="3.78" />
+            <div class="ctrl-label">
+              <span>箭头两端文字留白 (左右 Padding)</span>
+              <span class="num-wrap"><input type="number" class="num-input" id="num_arrow_text_padding" min="0" max="60" step="0.1" value="15.1" /><span class="unit-lbl">pt</span></span>
+            </div>
+            <input type="range" id="cfg_arrow_text_padding" min="0" max="60" step="0.1" value="15.1" />
           </div>
+
           <div class="ctrl-group">
-            <div class="ctrl-label"><span>化合物编号与分子间距</span><b id="val_label_gap">8 pt</b></div>
-            <input type="range" id="cfg_label_gap" min="4" max="24" step="0.5" value="8" />
+            <div class="ctrl-label">
+              <span>上方条件与箭头间距</span>
+              <span class="num-wrap"><input type="number" class="num-input" id="num_cond_gap_above" min="0" max="30" step="0.05" value="3.78" /><span class="unit-lbl">pt</span></span>
+            </div>
+            <input type="range" id="cfg_cond_gap_above" min="0" max="30" step="0.05" value="3.78" />
           </div>
+
           <div class="ctrl-group">
-            <div class="ctrl-label"><span>多行折行路线行距</span><b id="val_row_gap">36 pt</b></div>
-            <input type="range" id="cfg_row_gap" min="18" max="64" step="2" value="36" />
+            <div class="ctrl-label">
+              <span>下方条件与箭头间距</span>
+              <span class="num-wrap"><input type="number" class="num-input" id="num_cond_gap_below" min="0" max="30" step="0.05" value="3.78" /><span class="unit-lbl">pt</span></span>
+            </div>
+            <input type="range" id="cfg_cond_gap_below" min="0" max="30" step="0.05" value="3.78" />
+          </div>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label">
+              <span>投料/产率追踪行距主路线间距</span>
+              <span class="num-wrap"><input type="number" class="num-input" id="num_track_gap" min="4" max="80" step="0.5" value="20" /><span class="unit-lbl">pt</span></span>
+            </div>
+            <input type="range" id="cfg_track_gap" min="4" max="80" step="0.5" value="20" />
+          </div>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label">
+              <span>化合物编号与分子间距</span>
+              <span class="num-wrap"><input type="number" class="num-input" id="num_label_gap" min="0" max="50" step="0.5" value="8" /><span class="unit-lbl">pt</span></span>
+            </div>
+            <input type="range" id="cfg_label_gap" min="0" max="50" step="0.5" value="8" />
+          </div>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label">
+              <span>多行折行路线行距</span>
+              <span class="num-wrap"><input type="number" class="num-input" id="num_row_gap" min="5" max="120" step="1" value="36" /><span class="unit-lbl">pt</span></span>
+            </div>
+            <input type="range" id="cfg_row_gap" min="5" max="120" step="1" value="36" />
+          </div>
+
+          <div class="ctrl-group">
+            <div class="ctrl-label">
+              <span>对齐偏差检查容差</span>
+              <span class="num-wrap"><input type="number" class="num-input" id="num_tolerance_pt" min="0.1" max="10" step="0.1" value="2.0" /><span class="unit-lbl">pt</span></span>
+            </div>
+            <input type="range" id="cfg_tolerance_pt" min="0.1" max="10" step="0.1" value="2.0" />
           </div>
 
           <label class="check-row"><input type="checkbox" id="cfg_unify_arrow_length" /> 全局统一箭头长度（不勾选则按条件自适应）</label>
@@ -284,7 +427,7 @@
 
       <div class="summary-bar">
         <div class="badges" id="summaryBadges">
-          <span class="badge badge-info">正在加载示例...</span>
+          <span class="badge badge-info">等待导入文件（支持 .pptx / .cdxml / .cdx）</span>
         </div>
         <div style="display:flex;align-items:center;gap:12px;">
           <label class="check-row" style="margin:0;">
@@ -297,20 +440,30 @@
       <div class="panel">
         <div class="panel-header">
           <h2>✨ 对齐后效果预览（严格匹配 ChemDraw RXN 整理标准）</h2>
-          <span class="tag-chip tag-after" id="afterStatusChip">已对齐</span>
+          <span class="tag-chip tag-after" id="afterStatusChip">等待导入</span>
         </div>
         <div class="panel-body">
-          <div class="svg-box" id="svgAfterBox"></div>
+          <div class="svg-box" id="svgAfterBox">
+            <div class="empty-state">
+              <strong>请将 .pptx / .cdxml / .cdx 文件拖入左侧大框</strong>
+              导入后将立即展示对齐前后对比预览，并支持实时精细调节参数与自动添加 Step 1 / Step 2 步骤编号。
+            </div>
+          </div>
         </div>
       </div>
 
       <div class="panel">
         <div class="panel-header">
           <h2>🔍 对齐前原图检查（红/橙虚线框标出存在偏移的元素）</h2>
-          <span class="tag-chip tag-before" id="beforeStatusChip">原图</span>
+          <span class="tag-chip tag-before" id="beforeStatusChip">等待导入</span>
         </div>
         <div class="panel-body">
-          <div class="svg-box" id="svgBeforeBox"></div>
+          <div class="svg-box" id="svgBeforeBox">
+            <div class="empty-state">
+              <strong>暂无文件</strong>
+              原图偏差将以红/橙虚线框高亮标注在此处。
+            </div>
+          </div>
         </div>
       </div>
 
@@ -320,7 +473,9 @@
           <span style="font-size:12px;color:var(--muted);">悬停问题卡片可在原图中高亮对应元素</span>
         </div>
         <div class="panel-body">
-          <div id="issueList" class="issue-list"></div>
+          <div id="issueList" class="issue-list">
+            <div style="grid-column:1/-1;color:#64748b;font-size:12.5px;">导入文件后将自动生成逐项偏差诊断报告。</div>
+          </div>
         </div>
       </div>
 
@@ -939,7 +1094,8 @@
       arrow_min_length: 45.30,
       arrow_text_padding: 15.10,
       unify_arrow_length: false,
-      cond_gap: 3.78,
+      cond_gap_above: 3.78,
+      cond_gap_below: 3.78,
       label_gap: 8.0,
       track_gap: 20.0,
       row_gap: 36.0,
@@ -947,6 +1103,13 @@
       unify_row_label_y: true,
       center_text_justification: false,
       tolerance_pt: 2.0,
+      // 自动步骤编号配置
+      add_step_labels: false,
+      step_prefix: "Step ",
+      step_start: 1,
+      step_font_size: 10.0,
+      step_bold: true,
+      step_gap: 4.0,
     }, overrides || {});
   }
 
@@ -1418,16 +1581,38 @@
     return issues;
   }
 
-  function alignScheme(objects, rows, cfg) {
+  function findMaxNumericId(root) {
+    let m = 1000;
+    const all = root.getElementsByTagName("*");
+    for (let i = 0; i < all.length; i++) {
+      const id = all[i].getAttribute("id");
+      if (id && /^\d+$/.test(id)) m = Math.max(m, Number(id));
+    }
+    return m;
+  }
+
+  function alignScheme(objects, rows, cfg, doc, page) {
     if (!rows.length) return { rows: 0, moved_objects: 0 };
     let movedCount = 0;
+    const gapAbove = cfg.cond_gap_above ?? cfg.cond_gap ?? 3.78;
+    const gapBelow = cfg.cond_gap_below ?? cfg.cond_gap ?? 3.78;
 
     const arrowTargetLen = {};
+    let stepCounter = Math.max(1, Math.round(Number(cfg.step_start) || 1));
+    const stepTextByArrow = {};
+
     for (const row of rows) {
       for (const obj of row.mainline) {
         if (obj.kind !== "arrow") continue;
         const conds = [...(row.cond_above[obj.obj_id] || []), ...(row.cond_below[obj.obj_id] || [])];
-        const maxCondW = conds.length ? Math.max(...conds.map(c => c.bbox.width)) : 0;
+        let maxCondW = conds.length ? Math.max(...conds.map(c => c.bbox.width)) : 0;
+        if (cfg.add_step_labels) {
+          const sTxt = `${cfg.step_prefix ?? "Step "}${stepCounter++}`;
+          stepTextByArrow[obj.obj_id] = sTxt;
+          const sFont = Math.max(6, Number(cfg.step_font_size) || 10);
+          const estStepW = Math.max(14, sTxt.length * sFont * 0.58);
+          maxCondW = Math.max(maxCondW, estStepW);
+        }
         arrowTargetLen[obj.obj_id] = Math.max(cfg.arrow_min_length, maxCondW + 2.0 * cfg.arrow_text_padding);
       }
     }
@@ -1438,6 +1623,7 @@
 
     const baseLeft = Math.max(40.0, Math.min(...rows.filter(r => r.mainline.length).map(r => r.mainline[0].bbox.left)));
     let prevRowBottom = null;
+    let nextId = doc ? findMaxNumericId(doc.documentElement) : 5000;
 
     for (const row of rows) {
       if (!row.mainline.length) continue;
@@ -1445,7 +1631,7 @@
       const maxMainHalfH = Math.max(...row.mainline.map(o => o.bbox.height / 2));
       let maxAboveH = 0;
       for (const conds of Object.values(row.cond_above)) {
-        const h = conds.reduce((s, c) => s + c.bbox.height, 0) + Math.max(0, conds.length - 1) * 3 + cfg.cond_gap + 3;
+        const h = conds.reduce((s, c) => s + c.bbox.height, 0) + Math.max(0, conds.length - 1) * 3 + gapAbove + 3;
         maxAboveH = Math.max(maxAboveH, h);
       }
       const rowTopClearance = Math.max(maxMainHalfH, maxAboveH);
@@ -1488,7 +1674,7 @@
         const arrLineY = obj.arrow_tail ? obj.arrow_tail[1] : obj.bbox.cy;
 
         const aboveList = row.cond_above[obj.obj_id] || [];
-        let curBottom = (arrLineY - 2.25) - cfg.cond_gap;
+        let curBottom = (arrLineY - 2.25) - gapAbove;
         for (let i = aboveList.length - 1; i >= 0; i--) {
           const cond = aboveList[i];
           const dx = arrCx - cond.bbox.cx;
@@ -1502,7 +1688,7 @@
         }
 
         const belowList = row.cond_below[obj.obj_id] || [];
-        let curTop = (arrLineY + 1.50) + cfg.cond_gap;
+        let curTop = (arrLineY + 1.50) + gapBelow;
         for (const cond of belowList) {
           const dx = arrCx - cond.bbox.cx;
           const dy = curTop - cond.bbox.top;
@@ -1514,6 +1700,57 @@
           curTop = cond.bbox.bottom + 3.0;
           rowMainBottom = Math.max(rowMainBottom, cond.bbox.bottom);
         }
+
+        // 自动在箭头下方（或下方条件文字正下方）添加 Step 1 / Step 2...
+        if (cfg.add_step_labels && doc && page && stepTextByArrow[obj.obj_id]) {
+          const sTxt = stepTextByArrow[obj.obj_id];
+          const sFont = Math.max(6, Number(cfg.step_font_size) || 10);
+          const sGap = Math.max(0, Number(cfg.step_gap) ?? 4.0);
+          const estW = Math.max(14, sTxt.length * sFont * 0.58);
+          const estH = sFont * 1.2;
+          const stepTop = belowList.length > 0 ? (belowList[belowList.length - 1].bbox.bottom + sGap) : ((arrLineY + 1.50) + gapBelow + sGap * 0.5);
+          const stepBottom = stepTop + estH;
+          const stepLeft = arrCx - estW / 2.0;
+          const stepRight = arrCx + estW / 2.0;
+          const pY = stepTop + sFont * 0.85;
+
+          const newId = String(++nextId);
+          const tEl = doc.createElement("t");
+          tEl.setAttribute("id", newId);
+          tEl.setAttribute("p", `${stepLeft.toFixed(2)} ${pY.toFixed(2)}`);
+          tEl.setAttribute("BoundingBox", `${stepLeft.toFixed(2)} ${stepTop.toFixed(2)} ${stepRight.toFixed(2)} ${stepBottom.toFixed(2)}`);
+          tEl.setAttribute("CaptionJustification", "Center");
+          tEl.setAttribute("Justification", "Center");
+          tEl.setAttribute("LineHeight", "auto");
+          const sEl = doc.createElement("s");
+          sEl.setAttribute("font", "3");
+          sEl.setAttribute("size", String(sFont));
+          sEl.setAttribute("color", "0");
+          if (cfg.step_bold) sEl.setAttribute("face", "1");
+          sEl.textContent = sTxt;
+          tEl.appendChild(sEl);
+          page.appendChild(tEl);
+
+          const stepObj = {
+            obj_id: newId,
+            kind: "text",
+            element: tEl,
+            bbox: E.makeBBox(stepLeft, stepTop, stepRight, stepBottom),
+            text: sTxt,
+            atoms: [],
+            bonds: [],
+            role: "step_label",
+            row_index: row.row_index,
+            attached_to: obj.obj_id,
+            arrow_tail: null,
+            arrow_head: null,
+            arrow_dir: "right",
+            paired_graphic: null,
+          };
+          objects.push(stepObj);
+          rowMainBottom = Math.max(rowMainBottom, stepBottom);
+          movedCount++;
+        }
       }
 
       let rowBottom = rowMainBottom;
@@ -1521,7 +1758,7 @@
       if (row.has_track) {
         let maxYieldH = 0;
         for (const ylist of Object.values(row.track_yields)) {
-          const yh = ylist.reduce((s, y) => s + y.bbox.height, 0) + cfg.cond_gap + 3.0;
+          const yh = ylist.reduce((s, y) => s + y.bbox.height, 0) + gapAbove + 3.0;
           maxYieldH = Math.max(maxYieldH, yh);
         }
         const trackCy = rowMainBottom + Math.max(cfg.track_gap, maxYieldH + 6.0);
@@ -1538,7 +1775,7 @@
           rowBottom = Math.max(rowBottom, ta.bbox.bottom);
 
           const ylist = row.track_yields[ta.obj_id] || [];
-          let curYb = (trackCy - 2.25) - cfg.cond_gap;
+          let curYb = (trackCy - 2.25) - gapAbove;
           for (let i = ylist.length - 1; i >= 0; i--) {
             const ytxt = ylist[i];
             const dx = ta.bbox.cx - ytxt.bbox.cx;
@@ -1635,7 +1872,7 @@
 
     const parsedAfter = E.parseCdxml(cdxmlText);
     const { rows: rowsAfter } = classifyScheme(parsedAfter.objects);
-    const stats = alignScheme(parsedAfter.objects, rowsAfter, cfg);
+    const stats = alignScheme(parsedAfter.objects, rowsAfter, cfg, parsedAfter.doc, parsedAfter.page);
     const issuesAfter = inspectScheme(parsedAfter.objects, rowsAfter, cfg);
     const sceneAfter = serializeSceneForPreview(parsedAfter.objects, rowsAfter);
     const alignedCdxml = E.serializeCdxml(parsedAfter.doc);
@@ -2092,47 +2329,39 @@
 
 </script>
   <script>
-window.BUILTIN_TEMPLATES = [
-  {
-    "id": "ppt_single_row",
-    "filename": "01_PPT标准单行两步合成路线模板.cdxml",
-    "name": "PPT 标准模板：单行两步路线（带条件与产率）",
-    "desc": "Arial 10pt + 统一中线 + 箭头自动包裹条件 + 编号同行齐平，适合单页 PPT 主推路线。",
-    "cdxml": "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<!DOCTYPE CDXML SYSTEM \"http://www.cambridgesoft.com/xml/cdxml.dtd\" >\n<CDXML CreationProgram=\"ChemDrawAligner PPT Template\" BondLength=\"14.40\" BondSpacing=\"18\" ChainAngle=\"120\" LineWidth=\"0.60\" BoldWidth=\"2.00\" HashSpacing=\"2.50\" LabelFont=\"3\" LabelSize=\"10\" LabelFace=\"96\" CaptionFont=\"3\" CaptionSize=\"10\" BoundingBox=\"47.00 90.09 852.60 169.66\">\n  <colortable>\n    <color r=\"1\" g=\"1\" b=\"1\" />\n    <color r=\"0\" g=\"0\" b=\"0\" />\n    <color r=\"0.15\" g=\"0.39\" b=\"0.92\" />\n  </colortable>\n  <fonttable>\n    <font id=\"3\" charset=\"iso-8859-1\" name=\"Arial\" />\n  </fonttable>\n  <page id=\"11\" HeaderPosition=\"36\" FooterPosition=\"36\">\n    <fragment id=\"12\">\n      <n id=\"13\" p=\"102.20 120.00\" />\n      <n id=\"14\" p=\"95.00 132.47\" />\n      <n id=\"15\" p=\"80.60 132.47\" />\n      <n id=\"16\" p=\"73.40 120.00\" />\n      <n id=\"17\" p=\"80.60 107.53\" />\n      <n id=\"18\" p=\"95.00 107.53\" />\n      <b id=\"19\" B=\"13\" E=\"14\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"20\" B=\"14\" E=\"15\" />\n      <b id=\"21\" B=\"15\" E=\"16\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"22\" B=\"16\" E=\"17\" />\n      <b id=\"23\" B=\"17\" E=\"18\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"24\" B=\"18\" E=\"13\" />\n      <n id=\"25\" p=\"116.60 120.00\">\n        <t p=\"116.60 123.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"26\" B=\"13\" E=\"25\" />\n      <n id=\"27\" p=\"59.00 120.00\">\n        <t p=\"59.00 123.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">MeO2C</s>\n        </t>\n      </n>\n      <b id=\"28\" B=\"16\" E=\"27\" />\n    </fragment>\n    <t id=\"29\" p=\"83.00 153.66\" BoundingBox=\"77.40 145.16 88.60 157.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">1a</s>\n    </t>\n    <t id=\"30\" p=\"146.10 122.70\" BoundingBox=\"141.10 112.50 151.10 127.50\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"12\" color=\"0\">+</s>\n    </t>\n    <fragment id=\"31\">\n      <n id=\"32\" p=\"198.00 120.00\" />\n      <n id=\"33\" p=\"190.80 132.47\" />\n      <n id=\"34\" p=\"176.40 132.47\" />\n      <n id=\"35\" p=\"169.20 120.00\" />\n      <n id=\"36\" p=\"176.40 107.53\" />\n      <n id=\"37\" p=\"190.80 107.53\" />\n      <b id=\"38\" B=\"32\" E=\"33\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"39\" B=\"33\" E=\"34\" />\n      <b id=\"40\" B=\"34\" E=\"35\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"41\" B=\"35\" E=\"36\" />\n      <b id=\"42\" B=\"36\" E=\"37\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"43\" B=\"37\" E=\"32\" />\n      <n id=\"44\" p=\"212.40 120.00\">\n        <t p=\"212.40 123.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">B(OH)2</s>\n        </t>\n      </n>\n      <b id=\"45\" B=\"32\" E=\"44\" />\n    </fragment>\n    <t id=\"46\" p=\"200.40 153.66\" BoundingBox=\"194.80 145.16 206.00 157.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">2a</s>\n    </t>\n    <arrow id=\"47\" BoundingBox=\"249.70 117.75 412.90 121.50\" Head3D=\"412.90 120.00 0\" Tail3D=\"249.70 120.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"48\" p=\"331.30 110.17\" BoundingBox=\"264.80 102.09 397.80 113.97\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">Pd(PPh3)4 (5 mol%), K2CO3</s>\n    </t>\n    <t id=\"49\" p=\"331.30 133.36\" BoundingBox=\"278.10 125.28 384.50 137.16\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">THF/H2O, 80 °C, 12 h</s>\n    </t>\n    <fragment id=\"50\">\n      <n id=\"51\" p=\"490.20 120.00\" />\n      <n id=\"52\" p=\"483.00 132.47\" />\n      <n id=\"53\" p=\"468.60 132.47\" />\n      <n id=\"54\" p=\"461.40 120.00\" />\n      <n id=\"55\" p=\"468.60 107.53\" />\n      <n id=\"56\" p=\"483.00 107.53\" />\n      <b id=\"57\" B=\"51\" E=\"52\" Order=\"2\" />\n      <b id=\"58\" B=\"52\" E=\"53\" />\n      <b id=\"59\" B=\"53\" E=\"54\" Order=\"2\" />\n      <b id=\"60\" B=\"54\" E=\"55\" />\n      <b id=\"61\" B=\"55\" E=\"56\" Order=\"2\" />\n      <b id=\"62\" B=\"56\" E=\"51\" />\n      <n id=\"63\" p=\"533.40 120.00\" />\n      <n id=\"64\" p=\"526.20 132.47\" />\n      <n id=\"65\" p=\"511.80 132.47\" />\n      <n id=\"66\" p=\"504.60 120.00\" />\n      <n id=\"67\" p=\"511.80 107.53\" />\n      <n id=\"68\" p=\"526.20 107.53\" />\n      <b id=\"69\" B=\"63\" E=\"64\" Order=\"2\" />\n      <b id=\"70\" B=\"64\" E=\"65\" />\n      <b id=\"71\" B=\"65\" E=\"66\" Order=\"2\" />\n      <b id=\"72\" B=\"66\" E=\"67\" />\n      <b id=\"73\" B=\"67\" E=\"68\" Order=\"2\" />\n      <b id=\"74\" B=\"68\" E=\"63\" />\n      <b id=\"75\" B=\"51\" E=\"66\" />\n      <n id=\"76\" p=\"447.00 120.00\">\n        <t p=\"447.00 123.50\">\n          <s font=\"3\" size=\"10\">MeO2C</s>\n        </t>\n      </n>\n      <b id=\"77\" B=\"54\" E=\"76\" />\n      <n id=\"78\" p=\"547.80 120.00\">\n        <t p=\"547.80 123.50\">\n          <s font=\"3\" size=\"10\">Me</s>\n        </t>\n      </n>\n      <b id=\"79\" B=\"63\" E=\"78\" />\n    </fragment>\n    <t id=\"80\" p=\"492.60 153.66\" BoundingBox=\"470.20 145.16 515.00 157.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">3a (92%)</s>\n    </t>\n    <arrow id=\"81\" BoundingBox=\"572.30 117.75 708.90 121.50\" Head3D=\"708.90 120.00 0\" Tail3D=\"572.30 120.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"82\" p=\"640.60 110.17\" BoundingBox=\"587.40 102.09 693.80 113.97\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">LiOH·H2O (3.0 equiv)</s>\n    </t>\n    <t id=\"83\" p=\"640.60 133.36\" BoundingBox=\"595.38 125.28 685.82 137.16\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">MeOH/H2O, rt, 4 h</s>\n    </t>\n    <fragment id=\"84\">\n      <n id=\"85\" p=\"783.00 120.00\" />\n      <n id=\"86\" p=\"775.80 132.47\" />\n      <n id=\"87\" p=\"761.40 132.47\" />\n      <n id=\"88\" p=\"754.20 120.00\" />\n      <n id=\"89\" p=\"761.40 107.53\" />\n      <n id=\"90\" p=\"775.80 107.53\" />\n      <b id=\"91\" B=\"85\" E=\"86\" Order=\"2\" />\n      <b id=\"92\" B=\"86\" E=\"87\" />\n      <b id=\"93\" B=\"87\" E=\"88\" Order=\"2\" />\n      <b id=\"94\" B=\"88\" E=\"89\" />\n      <b id=\"95\" B=\"89\" E=\"90\" Order=\"2\" />\n      <b id=\"96\" B=\"90\" E=\"85\" />\n      <n id=\"97\" p=\"826.20 120.00\" />\n      <n id=\"98\" p=\"819.00 132.47\" />\n      <n id=\"99\" p=\"804.60 132.47\" />\n      <n id=\"100\" p=\"797.40 120.00\" />\n      <n id=\"101\" p=\"804.60 107.53\" />\n      <n id=\"102\" p=\"819.00 107.53\" />\n      <b id=\"103\" B=\"97\" E=\"98\" Order=\"2\" />\n      <b id=\"104\" B=\"98\" E=\"99\" />\n      <b id=\"105\" B=\"99\" E=\"100\" Order=\"2\" />\n      <b id=\"106\" B=\"100\" E=\"101\" />\n      <b id=\"107\" B=\"101\" E=\"102\" Order=\"2\" />\n      <b id=\"108\" B=\"102\" E=\"97\" />\n      <b id=\"109\" B=\"85\" E=\"100\" />\n      <n id=\"110\" p=\"739.80 120.00\">\n        <t p=\"739.80 123.50\">\n          <s font=\"3\" size=\"10\">HO2C</s>\n        </t>\n      </n>\n      <b id=\"111\" B=\"88\" E=\"110\" />\n      <n id=\"112\" p=\"840.60 120.00\">\n        <t p=\"840.60 123.50\">\n          <s font=\"3\" size=\"10\">Me</s>\n        </t>\n      </n>\n      <b id=\"113\" B=\"97\" E=\"112\" />\n    </fragment>\n    <t id=\"114\" p=\"787.00 153.66\" BoundingBox=\"764.60 145.16 809.40 157.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">4a (88%)</s>\n    </t>\n  </page>\n</CDXML>\n"
-  },
-  {
-    "id": "ppt_two_rows",
-    "filename": "02_PPT标准双行折行多步路线模板.cdxml",
-    "name": "PPT 标准模板：双行折行四步路线",
-    "desc": "多步全合成折行规范：两行左对齐、全局等长箭头、行距舒展不拥挤。",
-    "cdxml": "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<!DOCTYPE CDXML SYSTEM \"http://www.cambridgesoft.com/xml/cdxml.dtd\" >\n<CDXML CreationProgram=\"ChemDrawAligner PPT Template\" BondLength=\"14.40\" BondSpacing=\"18\" ChainAngle=\"120\" LineWidth=\"0.60\" BoldWidth=\"2.00\" HashSpacing=\"2.50\" LabelFont=\"3\" LabelSize=\"10\" LabelFace=\"96\" CaptionFont=\"3\" CaptionSize=\"10\" BoundingBox=\"40.60 70.09 692.92 241.98\">\n  <colortable>\n    <color r=\"1\" g=\"1\" b=\"1\" />\n    <color r=\"0\" g=\"0\" b=\"0\" />\n    <color r=\"0.15\" g=\"0.39\" b=\"0.92\" />\n  </colortable>\n  <fonttable>\n    <font id=\"3\" charset=\"iso-8859-1\" name=\"Arial\" />\n  </fonttable>\n  <page id=\"11\" HeaderPosition=\"36\" FooterPosition=\"36\">\n    <fragment id=\"12\">\n      <n id=\"13\" p=\"95.80 100.00\" />\n      <n id=\"14\" p=\"88.60 112.47\" />\n      <n id=\"15\" p=\"74.20 112.47\" />\n      <n id=\"16\" p=\"67.00 100.00\" />\n      <n id=\"17\" p=\"74.20 87.53\" />\n      <n id=\"18\" p=\"88.60 87.53\" />\n      <b id=\"19\" B=\"13\" E=\"14\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"20\" B=\"14\" E=\"15\" />\n      <b id=\"21\" B=\"15\" E=\"16\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"22\" B=\"16\" E=\"17\" />\n      <b id=\"23\" B=\"17\" E=\"18\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"24\" B=\"18\" E=\"13\" />\n      <n id=\"25\" p=\"110.20 100.00\">\n        <t p=\"110.20 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"26\" B=\"13\" E=\"25\" />\n      <n id=\"27\" p=\"52.60 100.00\">\n        <t p=\"52.60 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">O2N</s>\n        </t>\n      </n>\n      <b id=\"28\" B=\"16\" E=\"27\" />\n    </fragment>\n    <t id=\"29\" p=\"79.80 133.66\" BoundingBox=\"74.20 125.16 85.40 137.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">S1</s>\n    </t>\n    <arrow id=\"30\" BoundingBox=\"134.70 97.75 244.70 101.50\" Head3D=\"244.70 100.00 0\" Tail3D=\"134.70 100.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"31\" p=\"189.70 90.17\" BoundingBox=\"165.76 82.09 213.64 93.97\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">Fe, NH4Cl</s>\n    </t>\n    <t id=\"32\" p=\"189.70 113.36\" BoundingBox=\"149.80 105.28 229.60 117.16\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">EtOH/H2O, 80 °C</s>\n    </t>\n    <fragment id=\"33\">\n      <n id=\"34\" p=\"315.60 100.00\" />\n      <n id=\"35\" p=\"308.40 112.47\" />\n      <n id=\"36\" p=\"294.00 112.47\" />\n      <n id=\"37\" p=\"286.80 100.00\" />\n      <n id=\"38\" p=\"294.00 87.53\" />\n      <n id=\"39\" p=\"308.40 87.53\" />\n      <b id=\"40\" B=\"34\" E=\"35\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"41\" B=\"35\" E=\"36\" />\n      <b id=\"42\" B=\"36\" E=\"37\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"43\" B=\"37\" E=\"38\" />\n      <b id=\"44\" B=\"38\" E=\"39\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"45\" B=\"39\" E=\"34\" />\n      <n id=\"46\" p=\"330.00 100.00\">\n        <t p=\"330.00 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"47\" B=\"34\" E=\"46\" />\n      <n id=\"48\" p=\"272.40 100.00\">\n        <t p=\"272.40 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">H2N</s>\n        </t>\n      </n>\n      <b id=\"49\" B=\"37\" E=\"48\" />\n    </fragment>\n    <t id=\"50\" p=\"299.60 133.66\" BoundingBox=\"268.80 125.16 330.40 137.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Int-1 (95%)</s>\n    </t>\n    <arrow id=\"51\" BoundingBox=\"354.50 97.75 448.54 101.50\" Head3D=\"448.54 100.00 0\" Tail3D=\"354.50 100.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"52\" p=\"401.52 90.17\" BoundingBox=\"372.26 82.09 430.78 93.97\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">Boc2O, Et3N</s>\n    </t>\n    <t id=\"53\" p=\"401.52 113.36\" BoundingBox=\"369.60 105.28 433.44 117.16\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">DCM, rt, 6 h</s>\n    </t>\n    <fragment id=\"54\">\n      <n id=\"55\" p=\"525.84 100.00\" />\n      <n id=\"56\" p=\"518.64 112.47\" />\n      <n id=\"57\" p=\"504.24 112.47\" />\n      <n id=\"58\" p=\"497.04 100.00\" />\n      <n id=\"59\" p=\"504.24 87.53\" />\n      <n id=\"60\" p=\"518.64 87.53\" />\n      <b id=\"61\" B=\"55\" E=\"56\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"62\" B=\"56\" E=\"57\" />\n      <b id=\"63\" B=\"57\" E=\"58\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"64\" B=\"58\" E=\"59\" />\n      <b id=\"65\" B=\"59\" E=\"60\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"66\" B=\"60\" E=\"55\" />\n      <n id=\"67\" p=\"540.24 100.00\">\n        <t p=\"540.24 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"68\" B=\"55\" E=\"67\" />\n      <n id=\"69\" p=\"482.64 100.00\">\n        <t p=\"482.64 103.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">BocHN</s>\n        </t>\n      </n>\n      <b id=\"70\" B=\"58\" E=\"69\" />\n    </fragment>\n    <t id=\"71\" p=\"506.64 133.66\" BoundingBox=\"475.84 125.16 537.44 137.66\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Int-2 (91%)</s>\n    </t>\n    <fragment id=\"72\">\n      <n id=\"73\" p=\"102.20 192.32\" />\n      <n id=\"74\" p=\"95.00 204.79\" />\n      <n id=\"75\" p=\"80.60 204.79\" />\n      <n id=\"76\" p=\"73.40 192.32\" />\n      <n id=\"77\" p=\"80.60 179.85\" />\n      <n id=\"78\" p=\"95.00 179.85\" />\n      <b id=\"79\" B=\"73\" E=\"74\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"80\" B=\"74\" E=\"75\" />\n      <b id=\"81\" B=\"75\" E=\"76\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"82\" B=\"76\" E=\"77\" />\n      <b id=\"83\" B=\"77\" E=\"78\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"84\" B=\"78\" E=\"73\" />\n      <n id=\"85\" p=\"116.60 192.32\">\n        <t p=\"116.60 195.82\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"86\" B=\"73\" E=\"85\" />\n      <n id=\"87\" p=\"59.00 192.32\">\n        <t p=\"59.00 195.82\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">BocHN</s>\n        </t>\n      </n>\n      <b id=\"88\" B=\"76\" E=\"87\" />\n    </fragment>\n    <t id=\"89\" p=\"83.00 225.98\" BoundingBox=\"69.00 217.48 97.00 229.98\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Int-2</s>\n    </t>\n    <arrow id=\"90\" BoundingBox=\"141.10 190.07 283.02 193.82\" Head3D=\"283.02 192.32 0\" Tail3D=\"141.10 192.32 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"91\" p=\"212.06 182.49\" BoundingBox=\"156.20 174.41 267.92 186.29\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">ArB(OH)2, Pd(dppf)Cl2</s>\n    </t>\n    <t id=\"92\" p=\"212.06 205.68\" BoundingBox=\"156.20 197.60 267.92 209.48\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">K2CO3, Dioxane, 90 °C</s>\n    </t>\n    <fragment id=\"93\">\n      <n id=\"94\" p=\"360.32 192.32\" />\n      <n id=\"95\" p=\"353.12 204.79\" />\n      <n id=\"96\" p=\"338.72 204.79\" />\n      <n id=\"97\" p=\"331.52 192.32\" />\n      <n id=\"98\" p=\"338.72 179.85\" />\n      <n id=\"99\" p=\"353.12 179.85\" />\n      <b id=\"100\" B=\"94\" E=\"95\" Order=\"2\" />\n      <b id=\"101\" B=\"95\" E=\"96\" />\n      <b id=\"102\" B=\"96\" E=\"97\" Order=\"2\" />\n      <b id=\"103\" B=\"97\" E=\"98\" />\n      <b id=\"104\" B=\"98\" E=\"99\" Order=\"2\" />\n      <b id=\"105\" B=\"99\" E=\"94\" />\n      <n id=\"106\" p=\"403.52 192.32\" />\n      <n id=\"107\" p=\"396.32 204.79\" />\n      <n id=\"108\" p=\"381.92 204.79\" />\n      <n id=\"109\" p=\"374.72 192.32\" />\n      <n id=\"110\" p=\"381.92 179.85\" />\n      <n id=\"111\" p=\"396.32 179.85\" />\n      <b id=\"112\" B=\"106\" E=\"107\" Order=\"2\" />\n      <b id=\"113\" B=\"107\" E=\"108\" />\n      <b id=\"114\" B=\"108\" E=\"109\" Order=\"2\" />\n      <b id=\"115\" B=\"109\" E=\"110\" />\n      <b id=\"116\" B=\"110\" E=\"111\" Order=\"2\" />\n      <b id=\"117\" B=\"111\" E=\"106\" />\n      <b id=\"118\" B=\"94\" E=\"109\" />\n      <n id=\"119\" p=\"317.12 192.32\">\n        <t p=\"317.12 195.82\">\n          <s font=\"3\" size=\"10\">BocHN</s>\n        </t>\n      </n>\n      <b id=\"120\" B=\"97\" E=\"119\" />\n      <n id=\"121\" p=\"417.92 192.32\">\n        <t p=\"417.92 195.82\">\n          <s font=\"3\" size=\"10\">CN</s>\n        </t>\n      </n>\n      <b id=\"122\" B=\"106\" E=\"121\" />\n    </fragment>\n    <t id=\"123\" p=\"362.72 225.98\" BoundingBox=\"331.92 217.48 393.52 229.98\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Int-3 (86%)</s>\n    </t>\n    <arrow id=\"124\" BoundingBox=\"442.42 190.07 552.42 193.82\" Head3D=\"552.42 192.32 0\" Tail3D=\"442.42 192.32 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"125\" p=\"497.42 182.49\" BoundingBox=\"457.52 174.41 537.32 186.29\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">TFA / DCM (1:3)</s>\n    </t>\n    <t id=\"126\" p=\"497.42 205.68\" BoundingBox=\"457.52 197.60 537.32 209.48\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">0 °C to rt, 2 h</s>\n    </t>\n    <fragment id=\"127\">\n      <n id=\"128\" p=\"623.32 192.32\" />\n      <n id=\"129\" p=\"616.12 204.79\" />\n      <n id=\"130\" p=\"601.72 204.79\" />\n      <n id=\"131\" p=\"594.52 192.32\" />\n      <n id=\"132\" p=\"601.72 179.85\" />\n      <n id=\"133\" p=\"616.12 179.85\" />\n      <b id=\"134\" B=\"128\" E=\"129\" Order=\"2\" />\n      <b id=\"135\" B=\"129\" E=\"130\" />\n      <b id=\"136\" B=\"130\" E=\"131\" Order=\"2\" />\n      <b id=\"137\" B=\"131\" E=\"132\" />\n      <b id=\"138\" B=\"132\" E=\"133\" Order=\"2\" />\n      <b id=\"139\" B=\"133\" E=\"128\" />\n      <n id=\"140\" p=\"666.52 192.32\" />\n      <n id=\"141\" p=\"659.32 204.79\" />\n      <n id=\"142\" p=\"644.92 204.79\" />\n      <n id=\"143\" p=\"637.72 192.32\" />\n      <n id=\"144\" p=\"644.92 179.85\" />\n      <n id=\"145\" p=\"659.32 179.85\" />\n      <b id=\"146\" B=\"140\" E=\"141\" Order=\"2\" />\n      <b id=\"147\" B=\"141\" E=\"142\" />\n      <b id=\"148\" B=\"142\" E=\"143\" Order=\"2\" />\n      <b id=\"149\" B=\"143\" E=\"144\" />\n      <b id=\"150\" B=\"144\" E=\"145\" Order=\"2\" />\n      <b id=\"151\" B=\"145\" E=\"140\" />\n      <b id=\"152\" B=\"128\" E=\"143\" />\n      <n id=\"153\" p=\"580.12 192.32\">\n        <t p=\"580.12 195.82\">\n          <s font=\"3\" size=\"10\">H2N</s>\n        </t>\n      </n>\n      <b id=\"154\" B=\"131\" E=\"153\" />\n      <n id=\"155\" p=\"680.92 192.32\">\n        <t p=\"680.92 195.82\">\n          <s font=\"3\" size=\"10\">CN</s>\n        </t>\n      </n>\n      <b id=\"156\" B=\"140\" E=\"155\" />\n    </fragment>\n    <t id=\"157\" p=\"628.92 225.98\" BoundingBox=\"595.32 217.48 662.52 229.98\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">Target (94%)</s>\n    </t>\n  </page>\n</CDXML>\n"
-  },
-  {
-    "id": "messy_demo",
-    "filename": "03_待修复示例_常见画歪路线.cdxml",
-    "name": "体验示例：常见手绘偏歪路线（点击查看自动修复）",
-    "desc": "包含中线偏移、箭头倾斜、箭头短于条件、间距不均、编号错位 6 类典型问题。",
-    "cdxml": "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<!DOCTYPE CDXML SYSTEM \"http://www.cambridgesoft.com/xml/cdxml.dtd\" >\n<CDXML CreationProgram=\"ChemDrawAligner PPT Template\" BondLength=\"14.40\" BondSpacing=\"18\" ChainAngle=\"120\" LineWidth=\"0.60\" BoldWidth=\"2.00\" HashSpacing=\"2.50\" LabelFont=\"3\" LabelSize=\"10\" LabelFace=\"96\" CaptionFont=\"3\" CaptionSize=\"10\" BoundingBox=\"34.20 68.06 670.40 187.25\">\n  <colortable>\n    <color r=\"1\" g=\"1\" b=\"1\" />\n    <color r=\"0\" g=\"0\" b=\"0\" />\n    <color r=\"0.15\" g=\"0.39\" b=\"0.92\" />\n  </colortable>\n  <fonttable>\n    <font id=\"3\" charset=\"iso-8859-1\" name=\"Arial\" />\n  </fonttable>\n  <page id=\"11\" HeaderPosition=\"36\" FooterPosition=\"36\">\n    <fragment id=\"12\">\n      <n id=\"13\" p=\"89.40 112.00\" />\n      <n id=\"14\" p=\"82.20 124.47\" />\n      <n id=\"15\" p=\"67.80 124.47\" />\n      <n id=\"16\" p=\"60.60 112.00\" />\n      <n id=\"17\" p=\"67.80 99.53\" />\n      <n id=\"18\" p=\"82.20 99.53\" />\n      <b id=\"19\" B=\"13\" E=\"14\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"20\" B=\"14\" E=\"15\" />\n      <b id=\"21\" B=\"15\" E=\"16\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"22\" B=\"16\" E=\"17\" />\n      <b id=\"23\" B=\"17\" E=\"18\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"24\" B=\"18\" E=\"13\" />\n      <n id=\"25\" p=\"103.80 112.00\">\n        <t p=\"103.80 115.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">Br</s>\n        </t>\n      </n>\n      <b id=\"26\" B=\"13\" E=\"25\" />\n      <n id=\"27\" p=\"46.20 112.00\">\n        <t p=\"46.20 115.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">MeO</s>\n        </t>\n      </n>\n      <b id=\"28\" B=\"16\" E=\"27\" />\n    </fragment>\n    <t id=\"29\" p=\"64.00 154.25\" BoundingBox=\"58.40 145.75 69.60 158.25\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">1a</s>\n    </t>\n    <t id=\"30\" p=\"124.00 103.70\" BoundingBox=\"119.00 93.50 129.00 108.50\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"12\" color=\"0\">+</s>\n    </t>\n    <fragment id=\"31\">\n      <n id=\"32\" p=\"182.40 126.00\" />\n      <n id=\"33\" p=\"175.20 138.47\" />\n      <n id=\"34\" p=\"160.80 138.47\" />\n      <n id=\"35\" p=\"153.60 126.00\" />\n      <n id=\"36\" p=\"160.80 113.53\" />\n      <n id=\"37\" p=\"175.20 113.53\" />\n      <b id=\"38\" B=\"32\" E=\"33\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"39\" B=\"33\" E=\"34\" />\n      <b id=\"40\" B=\"34\" E=\"35\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"41\" B=\"35\" E=\"36\" />\n      <b id=\"42\" B=\"36\" E=\"37\" Order=\"2\" DoublePosition=\"Right\" />\n      <b id=\"43\" B=\"37\" E=\"32\" />\n      <n id=\"44\" p=\"196.80 126.00\">\n        <t p=\"196.80 129.50\" LabelJustification=\"Auto\">\n          <s font=\"3\" size=\"10\">B(OH)2</s>\n        </t>\n      </n>\n      <b id=\"45\" B=\"32\" E=\"44\" />\n    </fragment>\n    <t id=\"46\" p=\"180.00 171.25\" BoundingBox=\"174.40 162.75 185.60 175.25\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">2a</s>\n    </t>\n    <arrow id=\"47\" BoundingBox=\"212.00 114.00 272.00 127.00\" Head3D=\"272.00 124.00 0\" Tail3D=\"212.00 117.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"48\" p=\"255.00 94.14\" BoundingBox=\"188.50 86.06 321.50 97.94\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">Pd(PPh3)4 (5 mol%), K2CO3</s>\n    </t>\n    <t id=\"49\" p=\"236.00 140.14\" BoundingBox=\"198.76 132.06 273.24 143.94\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">THF/H2O, 80 °C</s>\n    </t>\n    <fragment id=\"50\">\n      <n id=\"51\" p=\"337.80 108.00\" />\n      <n id=\"52\" p=\"330.60 120.47\" />\n      <n id=\"53\" p=\"316.20 120.47\" />\n      <n id=\"54\" p=\"309.00 108.00\" />\n      <n id=\"55\" p=\"316.20 95.53\" />\n      <n id=\"56\" p=\"330.60 95.53\" />\n      <b id=\"57\" B=\"51\" E=\"52\" Order=\"2\" />\n      <b id=\"58\" B=\"52\" E=\"53\" />\n      <b id=\"59\" B=\"53\" E=\"54\" Order=\"2\" />\n      <b id=\"60\" B=\"54\" E=\"55\" />\n      <b id=\"61\" B=\"55\" E=\"56\" Order=\"2\" />\n      <b id=\"62\" B=\"56\" E=\"51\" />\n      <n id=\"63\" p=\"381.00 108.00\" />\n      <n id=\"64\" p=\"373.80 120.47\" />\n      <n id=\"65\" p=\"359.40 120.47\" />\n      <n id=\"66\" p=\"352.20 108.00\" />\n      <n id=\"67\" p=\"359.40 95.53\" />\n      <n id=\"68\" p=\"373.80 95.53\" />\n      <b id=\"69\" B=\"63\" E=\"64\" Order=\"2\" />\n      <b id=\"70\" B=\"64\" E=\"65\" />\n      <b id=\"71\" B=\"65\" E=\"66\" Order=\"2\" />\n      <b id=\"72\" B=\"66\" E=\"67\" />\n      <b id=\"73\" B=\"67\" E=\"68\" Order=\"2\" />\n      <b id=\"74\" B=\"68\" E=\"63\" />\n      <b id=\"75\" B=\"51\" E=\"66\" />\n      <n id=\"76\" p=\"294.60 108.00\">\n        <t p=\"294.60 111.50\">\n          <s font=\"3\" size=\"10\">MeO</s>\n        </t>\n      </n>\n      <b id=\"77\" B=\"54\" E=\"76\" />\n      <n id=\"78\" p=\"395.40 108.00\">\n        <t p=\"395.40 111.50\">\n          <s font=\"3\" size=\"10\">CO2Me</s>\n        </t>\n      </n>\n      <b id=\"79\" B=\"63\" E=\"78\" />\n    </fragment>\n    <t id=\"80\" p=\"335.00 147.25\" BoundingBox=\"312.60 138.75 357.40 151.25\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">3a (89%)</s>\n    </t>\n    <arrow id=\"81\" BoundingBox=\"412.00 102.00 535.00 108.00\" Head3D=\"535.00 105.00 0\" Tail3D=\"412.00 105.00 0\" ArrowheadHead=\"Full\" ArrowheadType=\"Solid\" HeadSize=\"1000\" ArrowheadCenterSize=\"875\" ArrowheadWidth=\"250\" />\n    <t id=\"82\" p=\"460.00 88.14\" BoundingBox=\"422.76 80.06 497.24 91.94\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">NaOH, MeOH/H2O</s>\n    </t>\n    <t id=\"83\" p=\"492.00 127.14\" BoundingBox=\"465.40 119.06 518.60 130.94\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"9.5\" color=\"0\">60 °C, 3 h</s>\n    </t>\n    <fragment id=\"84\">\n      <n id=\"85\" p=\"600.80 121.00\" />\n      <n id=\"86\" p=\"593.60 133.47\" />\n      <n id=\"87\" p=\"579.20 133.47\" />\n      <n id=\"88\" p=\"572.00 121.00\" />\n      <n id=\"89\" p=\"579.20 108.53\" />\n      <n id=\"90\" p=\"593.60 108.53\" />\n      <b id=\"91\" B=\"85\" E=\"86\" Order=\"2\" />\n      <b id=\"92\" B=\"86\" E=\"87\" />\n      <b id=\"93\" B=\"87\" E=\"88\" Order=\"2\" />\n      <b id=\"94\" B=\"88\" E=\"89\" />\n      <b id=\"95\" B=\"89\" E=\"90\" Order=\"2\" />\n      <b id=\"96\" B=\"90\" E=\"85\" />\n      <n id=\"97\" p=\"644.00 121.00\" />\n      <n id=\"98\" p=\"636.80 133.47\" />\n      <n id=\"99\" p=\"622.40 133.47\" />\n      <n id=\"100\" p=\"615.20 121.00\" />\n      <n id=\"101\" p=\"622.40 108.53\" />\n      <n id=\"102\" p=\"636.80 108.53\" />\n      <b id=\"103\" B=\"97\" E=\"98\" Order=\"2\" />\n      <b id=\"104\" B=\"98\" E=\"99\" />\n      <b id=\"105\" B=\"99\" E=\"100\" Order=\"2\" />\n      <b id=\"106\" B=\"100\" E=\"101\" />\n      <b id=\"107\" B=\"101\" E=\"102\" Order=\"2\" />\n      <b id=\"108\" B=\"102\" E=\"97\" />\n      <b id=\"109\" B=\"85\" E=\"100\" />\n      <n id=\"110\" p=\"557.60 121.00\">\n        <t p=\"557.60 124.50\">\n          <s font=\"3\" size=\"10\">MeO</s>\n        </t>\n      </n>\n      <b id=\"111\" B=\"88\" E=\"110\" />\n      <n id=\"112\" p=\"658.40 121.00\">\n        <t p=\"658.40 124.50\">\n          <s font=\"3\" size=\"10\">CO2H</s>\n        </t>\n      </n>\n      <b id=\"113\" B=\"97\" E=\"112\" />\n    </fragment>\n    <t id=\"114\" p=\"618.00 167.25\" BoundingBox=\"595.60 158.75 640.40 171.25\" CaptionJustification=\"Center\" Justification=\"Center\" LineHeight=\"auto\">\n      <s font=\"3\" size=\"10\" color=\"0\" face=\"1\">4a (93%)</s>\n    </t>\n  </page>\n</CDXML>\n"
-  }
-];
-
-</script>
-  <script>
     const state = {
-      filename: "03_待修复示例_常见画歪路线.cdxml",
+      filename: "",
       sourceCdxml: "",
       alignedCdxml: "",
       result: null,
-      activeTemplateId: "messy_demo",
       highlightIds: new Set(),
       pptxReport: null,
       activePptxItemId: "",
     };
 
+    const SLIDER_KEYS = [
+      "item_gap", "arrow_min_length", "arrow_text_padding",
+      "cond_gap_above", "cond_gap_below", "track_gap",
+      "label_gap", "row_gap", "tolerance_pt",
+      "step_font_size", "step_gap"
+    ];
+
     const PRESETS = {
-      rxn:     { item_gap: 15.1, arrow_min_length: 45.3, cond_gap: 3.78, label_gap: 8.0,  row_gap: 36 },
-      ppt:     { item_gap: 18.0, arrow_min_length: 56.0, cond_gap: 4.50, label_gap: 10.0, row_gap: 40 },
-      compact: { item_gap: 11.5, arrow_min_length: 42.0, cond_gap: 3.20, label_gap: 7.0,  row_gap: 26 },
+      rxn: {
+        item_gap: 15.1, arrow_min_length: 45.3, arrow_text_padding: 15.1,
+        cond_gap_above: 3.78, cond_gap_below: 3.78, track_gap: 20.0,
+        label_gap: 8.0, row_gap: 36.0, tolerance_pt: 2.0,
+      },
+      ppt: {
+        item_gap: 20.0, arrow_min_length: 62.0, arrow_text_padding: 18.0,
+        cond_gap_above: 5.0, cond_gap_below: 5.0, track_gap: 24.0,
+        label_gap: 10.0, row_gap: 44.0, tolerance_pt: 2.0,
+      },
+      compact: {
+        item_gap: 11.0, arrow_min_length: 40.0, arrow_text_padding: 10.0,
+        cond_gap_above: 3.0, cond_gap_below: 3.0, track_gap: 16.0,
+        label_gap: 6.5, row_gap: 26.0, tolerance_pt: 2.0,
+      },
     };
 
     function showToast(msg) {
@@ -2145,49 +2374,39 @@ window.BUILTIN_TEMPLATES = [
 
     function getConfig() {
       return {
-        item_gap: Number(document.getElementById("cfg_item_gap").value),
-        arrow_min_length: Number(document.getElementById("cfg_arrow_min_length").value),
-        cond_gap: Number(document.getElementById("cfg_cond_gap").value),
-        label_gap: Number(document.getElementById("cfg_label_gap").value),
-        row_gap: Number(document.getElementById("cfg_row_gap").value),
+        item_gap: Number(document.getElementById("num_item_gap").value),
+        arrow_min_length: Number(document.getElementById("num_arrow_min_length").value),
+        arrow_text_padding: Number(document.getElementById("num_arrow_text_padding").value),
+        cond_gap_above: Number(document.getElementById("num_cond_gap_above").value),
+        cond_gap_below: Number(document.getElementById("num_cond_gap_below").value),
+        track_gap: Number(document.getElementById("num_track_gap").value),
+        label_gap: Number(document.getElementById("num_label_gap").value),
+        row_gap: Number(document.getElementById("num_row_gap").value),
+        tolerance_pt: Number(document.getElementById("num_tolerance_pt").value),
         unify_arrow_length: document.getElementById("cfg_unify_arrow_length").checked,
         align_rows_left: document.getElementById("cfg_align_rows_left").checked,
         unify_row_label_y: document.getElementById("cfg_unify_row_label_y").checked,
         center_text_justification: document.getElementById("cfg_center_text_justification").checked,
+        add_step_labels: document.getElementById("cfg_add_step_labels").checked,
+        step_prefix: document.getElementById("cfg_step_prefix").value,
+        step_start: Number(document.getElementById("cfg_step_start").value) || 1,
+        step_font_size: Number(document.getElementById("num_step_font_size").value) || 10,
+        step_gap: Number(document.getElementById("num_step_gap").value),
+        step_bold: document.getElementById("cfg_step_bold").checked,
       };
     }
 
-    function syncSliderLabels() {
-      ["item_gap", "arrow_min_length", "cond_gap", "label_gap", "row_gap"].forEach(k => {
-        document.getElementById("val_" + k).textContent = document.getElementById("cfg_" + k).value + " pt";
+    function applyPreset(name) {
+      const p = PRESETS[name];
+      if (!p) return;
+      document.querySelectorAll(".preset-btn").forEach(b => b.classList.toggle("active", b.dataset.preset === name));
+      Object.entries(p).forEach(([k, v]) => {
+        const sl = document.getElementById("cfg_" + k);
+        const nm = document.getElementById("num_" + k);
+        if (sl) sl.value = v;
+        if (nm) nm.value = v;
       });
-    }
-
-    function loadTemplatesList() {
-      const box = document.getElementById("tplList");
-      box.innerHTML = "";
-      (window.BUILTIN_TEMPLATES || []).forEach(tpl => {
-        const btn = document.createElement("button");
-        btn.className = "tpl-card" + (tpl.id === state.activeTemplateId ? " active" : "");
-        btn.dataset.id = tpl.id;
-        btn.innerHTML = `<div class="tpl-title">${tpl.name}</div><div class="tpl-desc">${tpl.desc}</div>`;
-        btn.onclick = () => loadTemplate(tpl.id);
-        box.appendChild(btn);
-      });
-    }
-
-    function loadTemplate(tplId) {
-      const tpl = (window.BUILTIN_TEMPLATES || []).find(t => t.id === tplId);
-      if (!tpl) return;
-      state.activeTemplateId = tplId;
-      state.pptxReport = null;
-      state.activePptxItemId = "";
-      document.getElementById("pptxPanel").style.display = "none";
-      document.querySelectorAll(".tpl-card").forEach(el => el.classList.toggle("active", el.dataset.id === tplId));
-      state.filename = tpl.filename;
-      state.sourceCdxml = tpl.cdxml;
-      updateFilePill(tpl.filename, "");
-      reAnalyze();
+      scheduleAnalyze();
     }
 
     function updateFilePill(name, tag) {
@@ -2199,11 +2418,9 @@ window.BUILTIN_TEMPLATES = [
 
     let analyzeTimer = null;
     function scheduleAnalyze() {
-      syncSliderLabels();
       clearTimeout(analyzeTimer);
       analyzeTimer = setTimeout(() => {
         if (state.pptxReport && state.pptxReport.items) {
-          // 同步用新参数重新计算 PPT 中所有页
           const cfg = getConfig();
           state.pptxReport.items.forEach(it => {
             if (it.status === "ok" && it.source_cdxml) {
@@ -2222,10 +2439,10 @@ window.BUILTIN_TEMPLATES = [
           }
           renderPptxPanel();
           renderAll();
-        } else {
+        } else if (state.sourceCdxml) {
           reAnalyze();
         }
-      }, 90);
+      }, 70);
     }
 
     function reAnalyze() {
@@ -2249,8 +2466,6 @@ window.BUILTIN_TEMPLATES = [
           showToast("正在本地逐页扫描 PPT 中的 ChemDraw 路线...");
           const report = await PptxScanner.scanPptxBytes(bytes, getConfig());
           report.filename = file.name;
-          state.activeTemplateId = "";
-          document.querySelectorAll(".tpl-card").forEach(el => el.classList.remove("active"));
           state.pptxReport = report;
           updateFilePill(file.name, `${report.total_slides} 页 · ${report.total_schemes} 条路线`);
           renderPptxPanel();
@@ -2275,11 +2490,9 @@ window.BUILTIN_TEMPLATES = [
           cdxmlText = new TextDecoder("utf-8").decode(bytes);
         }
 
-        state.activeTemplateId = "";
         state.pptxReport = null;
         state.activePptxItemId = "";
         document.getElementById("pptxPanel").style.display = "none";
-        document.querySelectorAll(".tpl-card").forEach(el => el.classList.remove("active"));
         state.filename = outName;
         state.sourceCdxml = cdxmlText;
         updateFilePill(outName, tag);
@@ -2402,6 +2615,7 @@ window.BUILTIN_TEMPLATES = [
 
     function renderSceneSVG(scene, opts) {
       const vb = scene.viewBox;
+      const cfg = getConfig();
       const parts = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">`];
       parts.push(`<defs><marker id="arrowhead" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#0f172a" /></marker></defs>`);
 
@@ -2476,12 +2690,14 @@ window.BUILTIN_TEMPLATES = [
           parts.push(`<text x="${o.bbox.cx}" y="${o.bbox.cy + 4}" text-anchor="middle" font-family="Arial, sans-serif" font-size="13" font-weight="600" fill="#0f172a">+</text>`);
         } else if (o.kind === "text") {
           const lines = (o.text || "").split(/\r?\n/);
-          const isBold = o.role === "label_below";
-          const fontSize = o.role === "cond_above" || o.role === "cond_below" ? 9.2 : 9.8;
+          const isStep = o.role === "step_label";
+          const isBold = isStep ? cfg.step_bold : (o.role === "label_below");
+          const fontSize = isStep ? cfg.step_font_size : (o.role === "cond_above" || o.role === "cond_below" ? 9.2 : 9.8);
+          const fill = isStep ? "#1d4ed8" : "#0f172a";
           const lh = fontSize * 1.25;
           const startY = o.bbox.cy - ((lines.length - 1) * lh) / 2 + fontSize * 0.34;
           lines.forEach((line, i) => {
-            parts.push(`<text x="${o.bbox.cx}" y="${startY + i * lh}" text-anchor="middle" font-family="Arial, sans-serif" font-size="${fontSize}" font-weight="${isBold ? '700' : '400'}" fill="#0f172a">${escapeXml(line)}</text>`);
+            parts.push(`<text x="${o.bbox.cx}" y="${startY + i * lh}" text-anchor="middle" font-family="Arial, sans-serif" font-size="${fontSize}" font-weight="${isBold ? '700' : '400'}" fill="${fill}">${escapeXml(line)}</text>`);
           });
         }
       });
@@ -2491,7 +2707,7 @@ window.BUILTIN_TEMPLATES = [
     }
 
     function downloadAligned() {
-      if (!state.alignedCdxml) return showToast("暂无可导出的文件");
+      if (!state.alignedCdxml) return showToast("请先导入一个文件");
       const base = state.filename.replace(/\.(cdxml|cdx)$/i, "");
       const outName = base + "_aligned.cdxml";
       const blob = new Blob([state.alignedCdxml], { type: "application/xml;charset=utf-8" });
@@ -2517,13 +2733,13 @@ window.BUILTIN_TEMPLATES = [
       showToast("已打包导出全 PPT 对齐结果 (.zip)！");
     }
 
+    // 文件上传事件
     document.getElementById("btnPickFile").onclick = () => document.getElementById("fileInput").click();
     document.getElementById("dropzone").onclick = () => document.getElementById("fileInput").click();
     document.getElementById("fileInput").onchange = e => {
       if (e.target.files && e.target.files[0]) handleFile(e.target.files[0]);
       e.target.value = "";
     };
-
     const dz = document.getElementById("dropzone");
     dz.ondragover = e => { e.preventDefault(); dz.classList.add("dragover"); };
     dz.ondragleave = () => dz.classList.remove("dragover");
@@ -2536,24 +2752,37 @@ window.BUILTIN_TEMPLATES = [
     document.getElementById("btnDownload2").onclick = downloadAligned;
     document.getElementById("btnDownloadZip").onclick = downloadPptxZip;
     document.getElementById("toggleGuides").onchange = renderAll;
+    document.getElementById("btnResetRxn").onclick = () => {
+      applyPreset("rxn");
+      showToast("已恢复 ChemDraw 原生 RXN 默认参数");
+    };
 
-    ["cfg_item_gap", "cfg_arrow_min_length", "cfg_cond_gap", "cfg_label_gap", "cfg_row_gap",
+    // 滑块 <-> 数字框双向精细联动
+    SLIDER_KEYS.forEach(k => {
+      const sl = document.getElementById("cfg_" + k);
+      const nm = document.getElementById("num_" + k);
+      if (!sl || !nm) return;
+      sl.addEventListener("input", () => { nm.value = sl.value; scheduleAnalyze(); });
+      nm.addEventListener("input", () => {
+        if (nm.value !== "" && !Number.isNaN(Number(nm.value))) {
+          sl.value = nm.value;
+          scheduleAnalyze();
+        }
+      });
+    });
+
+    // Step 自动编号开关与输入框
+    document.getElementById("cfg_add_step_labels").addEventListener("change", e => {
+      document.getElementById("stepSubControls").classList.toggle("disabled", !e.target.checked);
+      scheduleAnalyze();
+    });
+    ["cfg_step_prefix", "cfg_step_start", "cfg_step_bold",
      "cfg_unify_arrow_length", "cfg_align_rows_left", "cfg_unify_row_label_y", "cfg_center_text_justification"]
       .forEach(id => document.getElementById(id).addEventListener("input", scheduleAnalyze));
 
     document.querySelectorAll(".preset-btn").forEach(btn => {
-      btn.onclick = () => {
-        document.querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
-        btn.classList.add("active");
-        const p = PRESETS[btn.dataset.preset];
-        Object.entries(p).forEach(([k, v]) => { document.getElementById("cfg_" + k).value = v; });
-        scheduleAnalyze();
-      };
+      btn.onclick = () => applyPreset(btn.dataset.preset);
     });
-
-    syncSliderLabels();
-    loadTemplatesList();
-    loadTemplate("messy_demo");
   </script>
 </body>
 </html>
