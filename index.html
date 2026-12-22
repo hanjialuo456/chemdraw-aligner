@@ -387,7 +387,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.17 · 构建于 2026-12-22 20:48:20</span>
+          <span class="version-pill" id="buildInfo">v1.18 · 构建于 2026-12-22 20:57:00</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -1869,7 +1869,10 @@
         if ((ma.bbox.left - 34.0) <= txt.bbox.cx && txt.bbox.cx <= (ma.bbox.right + 34.0)) {
           const dy = Math.abs(txt.bbox.cy - ma.bbox.cy);
           const dx = Math.abs(txt.bbox.cx - ma.bbox.cx);
-          if (dy <= 34.0) {
+          // 放宽垂直捕捉到 46pt（防止画得偏低的条件如 LDA,CO2 漏网），但排除贴近追踪轨箭头的文字
+          const ta = rows[rIdx].track_arrows[ma.obj_id];
+          const nearTrack = ta && Math.abs(txt.bbox.cy - ta.bbox.cy) <= 14.0;
+          if (!nearTrack && dy <= 46.0) {
             const score = dy + dx * 0.35;
             if (!bestTarget || score < bestTarget.score) {
               bestTarget = { kind: "main", rIdx, arr: ma, score };
@@ -1937,8 +1940,10 @@
       if (tArrows.length) {
         const minTaY = Math.min(...tArrows.map(ta => ta.bbox.cy));
         const maxTaY = Math.max(...tArrows.map(ta => ta.bbox.cy));
-        // 真正与追踪箭头同行并排的投料量（偏差 <= 14pt）归为 track_mass；明显在追踪轨下方的状态备注（如 on hold、QYRF467）归为 label_below
-        if ((minTaY - 14.0) <= txt.bbox.cy && txt.bbox.cy <= (maxTaY + 14.0)) {
+        // 真正与追踪箭头同行并排的投料量（偏差 <= 14pt）归为 track_mass；
+        // 但若明显是化合物代号/备注（如 QYRF467、on hold，不含克/毫克/crude）且比追踪箭头偏低，则归为 label_below 排在正下方
+        const looksLikeMass = /(?:\d+\s*(?:mg|g|kg|ug|ml|l|mmol|mol)|crude)/i.test(txt.text || "");
+        if ((minTaY - 14.0) <= txt.bbox.cy && txt.bbox.cy <= (maxTaY + 14.0) && (looksLikeMass || txt.bbox.cy <= maxTaY + 6.0)) {
           txt.role = "track_mass";
           (row.track_masses[bestMol.obj_id] ||= []).push(txt);
           continue;
