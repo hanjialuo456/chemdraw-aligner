@@ -387,7 +387,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.18 · 构建于 2026-12-22 20:57:00</span>
+          <span class="version-pill" id="buildInfo">v1.19 · 构建于 2026-12-22 20:58:34</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -1871,7 +1871,7 @@
           const dx = Math.abs(txt.bbox.cx - ma.bbox.cx);
           // 放宽垂直捕捉到 46pt（防止画得偏低的条件如 LDA,CO2 漏网），但排除贴近追踪轨箭头的文字
           const ta = rows[rIdx].track_arrows[ma.obj_id];
-          const nearTrack = ta && Math.abs(txt.bbox.cy - ta.bbox.cy) <= 14.0;
+          const nearTrack = ta && Math.abs(txt.bbox.cy - ta.bbox.cy) <= 12.0 && Math.abs(txt.bbox.cy - ta.bbox.cy) < dy;
           if (!nearTrack && dy <= 46.0) {
             const score = dy + dx * 0.35;
             if (!bestTarget || score < bestTarget.score) {
