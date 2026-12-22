@@ -249,7 +249,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.13 · 构建于 2026-12-22 20:26:20</span>
+          <span class="version-pill" id="buildInfo">v1.14 · 构建于 2026-12-22 20:31:35</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -1801,6 +1801,16 @@
             if (moveBelow.length) {
               row.cond_below[ma.obj_id] = [...moveBelow, ...(row.cond_below[ma.obj_id] || [])];
             }
+          }
+        } else if (aboveList.length === 0) {
+          // 规则 3：箭头上方为空（无结构式也无其他条件）且下方有文字条件时，自动将下方条件移到箭头上方居中
+          const belowList = row.cond_below[ma.obj_id] || [];
+          const moveUp = belowList.filter(c => c.kind === "text");
+          const keepBelow = belowList.filter(c => c.kind !== "text");
+          if (moveUp.length) {
+            moveUp.forEach(c => { c.role = "cond_above"; });
+            row.cond_above[ma.obj_id] = moveUp;
+            row.cond_below[ma.obj_id] = keepBelow;
           }
         }
       }
