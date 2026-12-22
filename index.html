@@ -232,6 +232,88 @@
 
     .tips-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; font-size: 12.5px; color: #475569; }
     .tips-box strong { color: #0f172a; }
+
+    /* 高频快捷开关置顶栏（一屏直达，免滚屏） */
+    .quick-bar {
+      background: var(--card);
+      border: 1px solid #bfdbfe;
+      border-radius: var(--radius);
+      padding: 11px 14px;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .quick-bar-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .quick-bar-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #1e3a8a;
+    }
+    .quick-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+    .q-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1.5px solid #cbd5e1;
+      background: #f8fafc;
+      color: #334155;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.14s ease;
+    }
+    .q-pill:hover { border-color: #60a5fa; background: #eff6ff; }
+    .q-pill input { accent-color: var(--primary); width: 14px; height: 14px; margin: 0; cursor: pointer; }
+    .q-pill.on {
+      border-color: var(--primary);
+      background: #eff6ff;
+      color: #1d4ed8;
+      box-shadow: 0 1px 4px rgba(37, 99, 235, 0.14);
+    }
+    .q-pill.on-green {
+      border-color: #059669;
+      background: #ecfdf5;
+      color: #047857;
+      box-shadow: 0 1px 4px rgba(5, 150, 105, 0.14);
+    }
+    .q-pill.sub-disabled {
+      opacity: 0.45;
+      pointer-events: none;
+    }
+
+    /* 折叠面板样式 */
+    details.panel summary {
+      padding: 12px 16px;
+      background: #fafcff;
+      border-bottom: 1px solid transparent;
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #1e293b;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+    }
+    details.panel[open] summary { border-bottom-color: var(--border); }
+    details.panel summary::-webkit-details-marker { display: none; }
+    .sum-arrow { font-size: 11px; color: var(--muted); transition: transform 0.15s; }
+    details.panel[open] .sum-arrow { transform: rotate(90deg); }
     .toast {
       position: fixed; right: 20px; bottom: 20px; background: #0f172a; color: #fff;
       padding: 10px 16px; border-radius: 8px; font-size: 13px;
@@ -249,7 +331,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.14 · 构建于 2026-12-22 20:31:35</span>
+          <span class="version-pill" id="buildInfo">v1.15 · 构建于 2026-12-22 20:39:00</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -286,19 +368,15 @@
         </div>
       </div>
 
-      <!-- 2. 自动在箭头下方检查、纠错并顺序补齐 Step 1 / Step 2... -->
-      <div class="panel">
-        <div class="panel-header">
-          <h2>2. 箭头下方自动步骤编号（智能纠错与补齐）</h2>
-        </div>
+      <!-- 2. 步骤与化合物编号详细微调（可折叠，不占屏） -->
+      <details class="panel">
+        <summary>
+          <span>2. 步骤 & 化合物编号细节设置（前缀/起始号/字号）</span>
+          <span class="sum-arrow">▶</span>
+        </summary>
         <div class="panel-body">
-          <label class="check-row" style="margin-top:0;font-weight:700;color:#1e3a8a;">
-            <input type="checkbox" id="cfg_add_step_labels" /> 自动纠错、补齐并顺序编号 Step 1, Step 2...
-          </label>
-          <div style="font-size:11.5px;color:#64748b;margin:-2px 0 6px 23px;">
-            缺漏自动补齐（如 1、3 缺 2），错号原地改正（如 2 写成 3），后续自动顺延且不重复叠加。
-          </div>
-          <div id="stepSubControls" class="step-sub-controls disabled">
+          <div style="font-size:12px;font-weight:700;color:#1e3a8a;margin-bottom:6px;">步骤编号设置（Step 1, Step 2...）</div>
+          <div id="stepSubControls" class="step-sub-controls disabled" style="margin-top:0;padding-top:0;border-top:none;">
             <div class="step-grid">
               <div class="field-box">
                 <label>步骤前缀（可自定义）</label>
@@ -323,27 +401,11 @@
               </div>
               <input type="range" id="cfg_step_gap" min="0" max="40" step="0.2" value="4" />
             </div>
-            <label class="check-row"><input type="checkbox" id="cfg_step_bold" checked /> 步骤文字加粗（PPT 汇报更醒目）</label>
+            <label class="check-row"><input type="checkbox" id="cfg_step_bold" checked /> 步骤文字加粗</label>
           </div>
-        </div>
-      </div>
 
-      <!-- 3. 化合物下方自动编号（支持箭头上方结构式可选编号） -->
-      <div class="panel">
-        <div class="panel-header">
-          <h2>3. 化合物下方自动编号（智能纠错与补齐）</h2>
-        </div>
-        <div class="panel-body">
-          <label class="check-row" style="margin-top:0;font-weight:700;color:#047857;">
-            <input type="checkbox" id="cfg_add_comp_labels" /> 自动纠错、补齐并顺序编号化合物 (1, 2, 3...)
-          </label>
-          <div style="font-size:11.5px;color:#64748b;margin:-2px 0 6px 23px;">
-            缺漏自动补齐、错号原地改正、同行严格齐平；自动避让投料量（1g / 600mg）不重叠。
-          </div>
-          <div id="compSubControls" class="step-sub-controls disabled">
-            <label class="check-row" style="margin:0 0 8px;font-weight:600;color:#1e40af;">
-              <input type="checkbox" id="cfg_comp_number_above_arrow" /> 同时给箭头上方的试剂结构式编号
-            </label>
+          <div style="font-size:12px;font-weight:700;color:#047857;margin:14px 0 6px;padding-top:12px;border-top:1px dashed var(--border);">化合物编号设置（1, 2, 3...）</div>
+          <div id="compSubControls" class="step-sub-controls disabled" style="margin-top:0;padding-top:0;border-top:none;">
             <div style="display:grid;grid-template-columns:1fr 1fr 0.85fr;gap:8px;">
               <div class="field-box">
                 <label>前缀（如 Int-）</label>
@@ -367,23 +429,26 @@
             </div>
             <div class="ctrl-group">
               <div class="ctrl-label">
-                <span>与分子 / 追踪行的间距</span>
+                <span>与分子底部的间距</span>
                 <span class="num-wrap"><input type="number" class="num-input" id="num_comp_gap" min="0" max="40" step="0.5" value="6" /><span class="unit-lbl">pt</span></span>
               </div>
               <input type="range" id="cfg_comp_gap" min="0" max="40" step="0.5" value="6" />
             </div>
-            <label class="check-row"><input type="checkbox" id="cfg_comp_bold" checked /> 化合物编号加粗（化学文献/PPT 惯例）</label>
+            <label class="check-row"><input type="checkbox" id="cfg_comp_bold" checked /> 化合物编号加粗</label>
           </div>
         </div>
-      </div>
+      </details>
 
-      <!-- 4. 大范围精细排版参数 -->
-      <div class="panel">
-        <div class="panel-header">
-          <h2>4. 精细排版参数（默认 RXN 标准）</h2>
-          <button class="btn btn-outline btn-xs" id="btnResetRxn">↺ 恢复默认</button>
-        </div>
+      <!-- 3. 大范围精细排版参数（可折叠，需要微调间距时展开） -->
+      <details class="panel">
+        <summary>
+          <span>3. 精细间距参数微调（默认 RXN 标准）</span>
+          <span class="sum-arrow">▶</span>
+        </summary>
         <div class="panel-body">
+          <div style="display:flex;justify-content:flex-end;margin-bottom:8px;">
+            <button class="btn btn-outline btn-xs" id="btnResetRxn">↺ 恢复 RXN 默认值</button>
+          </div>
           <div class="preset-row">
             <button class="preset-btn active" data-preset="rxn">RXN 整理标准</button>
             <button class="preset-btn" data-preset="ppt">PPT 宽松汇报</button>
@@ -461,17 +526,34 @@
             </div>
             <input type="range" id="cfg_tolerance_pt" min="0.1" max="10" step="0.1" value="2.0" />
           </div>
-
-          <label class="check-row"><input type="checkbox" id="cfg_auto_subscript_conditions" checked /> 自动为反应条件化学式加下角标（如 BF₃·Et₂O, K₂CO₃, H₂O）</label>
-          <label class="check-row"><input type="checkbox" id="cfg_unify_arrow_length" /> 全局统一箭头长度（不勾选则按条件自适应）</label>
-          <label class="check-row"><input type="checkbox" id="cfg_align_rows_left" checked /> 多行折行路线左边界统一对齐</label>
-          <label class="check-row"><input type="checkbox" id="cfg_unify_row_label_y" checked /> 同行化合物编号保持同一水平高度</label>
-          <label class="check-row"><input type="checkbox" id="cfg_center_text_justification" /> 强制修改文本居中属性（默认保持原属性）</label>
         </div>
-      </div>
+      </details>
     </aside>
 
     <main class="main-col">
+      <!-- ⚡ 高频常用功能置顶快捷栏（免滚屏，随手点选） -->
+      <div class="quick-bar">
+        <div class="quick-bar-head">
+          <span class="quick-bar-title">⚡ 常用功能一键开关（点选立即刷新预览）</span>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <label class="check-row" style="margin:0;font-size:12px;">
+              <input type="checkbox" id="toggleGuides" checked /> 对齐辅助线
+            </label>
+            <button class="btn btn-primary btn-sm" id="btnDownload2">⬇ 导出对齐后的 .cdxml</button>
+          </div>
+        </div>
+        <div class="quick-pills">
+          <label class="q-pill" id="pill_step"><input type="checkbox" id="cfg_add_step_labels" /> 自动步骤编号 (Step 1, 2...)</label>
+          <label class="q-pill" id="pill_comp"><input type="checkbox" id="cfg_add_comp_labels" /> 自动化合物编号 (1, 2, 3...)</label>
+          <label class="q-pill sub-disabled" id="pill_comp_above"><input type="checkbox" id="cfg_comp_number_above_arrow" /> 箭头上方结构式也编号</label>
+          <label class="q-pill on" id="pill_sub"><input type="checkbox" id="cfg_auto_subscript_conditions" checked /> 自动化学式下角标 (BF₃·Et₂O)</label>
+          <label class="q-pill" id="pill_unify_arr"><input type="checkbox" id="cfg_unify_arrow_length" /> 全局统一箭头长度</label>
+          <label class="q-pill on" id="pill_left"><input type="checkbox" id="cfg_align_rows_left" checked /> 多行左侧统一对齐</label>
+          <label class="q-pill on" id="pill_label_y"><input type="checkbox" id="cfg_unify_row_label_y" checked /> 同行编号等高</label>
+          <label class="q-pill" id="pill_center"><input type="checkbox" id="cfg_center_text_justification" /> 强制文本居中属性</label>
+        </div>
+      </div>
+
       <div class="panel" id="pptxPanel" style="display:none">
         <div class="panel-header">
           <h2 id="pptxPanelTitle">📊 PPT 全文逐页体检报告</h2>
@@ -489,12 +571,6 @@
       <div class="summary-bar">
         <div class="badges" id="summaryBadges">
           <span class="badge badge-info">等待导入文件（支持 .pptx / .cdxml / .cdx）</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:12px;">
-          <label class="check-row" style="margin:0;">
-            <input type="checkbox" id="toggleGuides" checked /> 显示对齐辅助线
-          </label>
-          <button class="btn btn-primary btn-sm" id="btnDownload2">⬇ 导出对齐后的 .cdxml</button>
         </div>
       </div>
 
@@ -3592,19 +3668,45 @@
       });
     });
 
+    function syncPillStyles() {
+      const bind = [
+        ["pill_step", "cfg_add_step_labels", "on"],
+        ["pill_comp", "cfg_add_comp_labels", "on-green"],
+        ["pill_comp_above", "cfg_comp_number_above_arrow", "on-green"],
+        ["pill_sub", "cfg_auto_subscript_conditions", "on"],
+        ["pill_unify_arr", "cfg_unify_arrow_length", "on"],
+        ["pill_left", "cfg_align_rows_left", "on"],
+        ["pill_label_y", "cfg_unify_row_label_y", "on"],
+        ["pill_center", "cfg_center_text_justification", "on"],
+      ];
+      for (const [pillId, chkId, cls] of bind) {
+        const pill = document.getElementById(pillId);
+        const chk = document.getElementById(chkId);
+        if (pill && chk) {
+          pill.classList.toggle(cls, chk.checked);
+        }
+      }
+      const compOn = document.getElementById("cfg_add_comp_labels").checked;
+      document.getElementById("pill_comp_above").classList.toggle("sub-disabled", !compOn);
+    }
+
     // Step & Compound 自动编号开关与输入框
     document.getElementById("cfg_add_step_labels").addEventListener("change", e => {
       document.getElementById("stepSubControls").classList.toggle("disabled", !e.target.checked);
+      syncPillStyles();
       scheduleAnalyze();
     });
     document.getElementById("cfg_add_comp_labels").addEventListener("change", e => {
       document.getElementById("compSubControls").classList.toggle("disabled", !e.target.checked);
+      syncPillStyles();
       scheduleAnalyze();
     });
     ["cfg_step_prefix", "cfg_step_start", "cfg_step_bold",
      "cfg_comp_number_above_arrow", "cfg_comp_prefix", "cfg_comp_suffix", "cfg_comp_start", "cfg_comp_bold",
      "cfg_auto_subscript_conditions", "cfg_unify_arrow_length", "cfg_align_rows_left", "cfg_unify_row_label_y", "cfg_center_text_justification"]
-      .forEach(id => document.getElementById(id).addEventListener("input", scheduleAnalyze));
+      .forEach(id => document.getElementById(id).addEventListener("input", () => { syncPillStyles(); scheduleAnalyze(); }));
+
+    syncPillStyles();
 
     document.querySelectorAll(".preset-btn").forEach(btn => {
       btn.onclick = () => applyPreset(btn.dataset.preset);
