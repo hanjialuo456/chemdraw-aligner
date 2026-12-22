@@ -233,67 +233,123 @@
     .tips-box { background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 12px 16px; font-size: 12.5px; color: #475569; }
     .tips-box strong { color: #0f172a; }
 
-    /* 高频快捷开关置顶栏（一屏直达，免滚屏） */
-    .quick-bar {
-      background: var(--card);
-      border: 1px solid #bfdbfe;
-      border-radius: var(--radius);
-      padding: 11px 14px;
-      box-shadow: var(--shadow);
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
+    /* 左侧醒目功能开关卡片（位于导入框正下方） */
+    .sec-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      color: #64748b;
+      margin: 2px 0 7px;
+      text-transform: uppercase;
     }
-    .quick-bar-head {
+    .toggle-list { display: flex; flex-direction: column; gap: 7px; }
+    .t-card {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .quick-bar-title {
-      font-size: 12.5px;
-      font-weight: 700;
-      color: #1e3a8a;
-    }
-    .quick-pills {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 7px;
-    }
-    .q-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 11px;
-      border-radius: 999px;
-      border: 1.5px solid #cbd5e1;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 9px;
+      border: 1.5px solid #e2e8f0;
       background: #f8fafc;
-      color: #334155;
-      font-size: 12.5px;
-      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.15s ease;
+    }
+    .t-card:hover { border-color: #93c5fd; background: #f0f7ff; }
+    .t-card.on-blue {
+      border-color: #2563eb;
+      background: #eff6ff;
+      box-shadow: inset 3px 0 0 #2563eb;
+    }
+    .t-card.on-green {
+      border-color: #059669;
+      background: #ecfdf5;
+      box-shadow: inset 3px 0 0 #059669;
+    }
+    .t-card.on-teal {
+      border-color: #0284c7;
+      background: #f0f9ff;
+      box-shadow: inset 3px 0 0 #0284c7;
+    }
+    .t-card.sub-card {
+      margin-left: 14px;
+      padding: 7px 10px;
+      border-style: dashed;
+    }
+    .t-card.sub-disabled {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+    .t-card-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .t-ico {
+      width: 28px; height: 28px; border-radius: 7px;
+      background: #ffffff; border: 1px solid #e2e8f0;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px; flex-shrink: 0;
+    }
+    .t-card.on-blue .t-ico { background: #dbeafe; border-color: #93c5fd; }
+    .t-card.on-green .t-ico { background: #d1fae5; border-color: #6ee7b7; }
+    .t-card.on-teal .t-ico { background: #e0f2fe; border-color: #7dd3fc; }
+    .t-title { font-size: 12.5px; font-weight: 700; color: #0f172a; line-height: 1.25; }
+    .t-desc { font-size: 11px; color: #64748b; line-height: 1.3; margin-top: 1px; }
+
+    /* 纯 CSS 滑动开关（Toggle Switch） */
+    .switch-ui {
+      position: relative;
+      width: 36px; height: 20px;
+      flex-shrink: 0;
+    }
+    .switch-ui input { opacity: 0; width: 0; height: 0; position: absolute; }
+    .switch-track {
+      position: absolute; inset: 0;
+      border-radius: 999px;
+      background: #cbd5e1;
+      transition: background 0.16s ease;
+    }
+    .switch-track::after {
+      content: "";
+      position: absolute;
+      left: 2px; top: 2px;
+      width: 16px; height: 16px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.22);
+      transition: transform 0.16s ease;
+    }
+    .switch-ui input:checked + .switch-track { background: #2563eb; }
+    .t-card.on-green .switch-ui input:checked + .switch-track { background: #059669; }
+    .t-card.on-teal .switch-ui input:checked + .switch-track { background: #0284c7; }
+    .switch-ui input:checked + .switch-track::after { transform: translateX(16px); }
+
+    /* 2x2 对齐小卡片网格 */
+    .align-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+      margin-top: 6px;
+    }
+    .a-tile {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      padding: 8px 9px;
+      border-radius: 8px;
+      border: 1.5px solid #e2e8f0;
+      background: #f8fafc;
       cursor: pointer;
       user-select: none;
       transition: all 0.14s ease;
     }
-    .q-pill:hover { border-color: #60a5fa; background: #eff6ff; }
-    .q-pill input { accent-color: var(--primary); width: 14px; height: 14px; margin: 0; cursor: pointer; }
-    .q-pill.on {
-      border-color: var(--primary);
-      background: #eff6ff;
-      color: #1d4ed8;
-      box-shadow: 0 1px 4px rgba(37, 99, 235, 0.14);
+    .a-tile:hover { border-color: #93c5fd; background: #f0f7ff; }
+    .a-tile.on { border-color: #2563eb; background: #eff6ff; }
+    .a-tile-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 4px;
     }
-    .q-pill.on-green {
-      border-color: #059669;
-      background: #ecfdf5;
-      color: #047857;
-      box-shadow: 0 1px 4px rgba(5, 150, 105, 0.14);
-    }
-    .q-pill.sub-disabled {
-      opacity: 0.45;
-      pointer-events: none;
-    }
+    .a-tile-name { font-size: 12px; font-weight: 700; color: #0f172a; }
+    .a-tile.on .a-tile-name { color: #1d4ed8; }
+    .a-tile-desc { font-size: 10.8px; color: #64748b; line-height: 1.25; }
+    .a-tile input { accent-color: #2563eb; width: 14px; height: 14px; margin: 0; }
 
     /* 折叠面板样式 */
     details.panel summary {
@@ -331,7 +387,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.15 · 构建于 2026-12-22 20:39:00</span>
+          <span class="version-pill" id="buildInfo">v1.16 · 构建于 2026-12-22 20:45:04</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -368,10 +424,100 @@
         </div>
       </div>
 
-      <!-- 2. 步骤与化合物编号详细微调（可折叠，不占屏） -->
+      <!-- 2. 常用功能一键开关（紧贴导入框正下方，大图标+说明+滑动开关） -->
+      <div class="panel">
+        <div class="panel-header">
+          <h2>⚡ 常用功能一键开关</h2>
+        </div>
+        <div class="panel-body">
+          <div class="sec-label">自动编号与化学式格式</div>
+          <div class="toggle-list">
+            <label class="t-card" id="pill_step">
+              <div class="t-card-left">
+                <div class="t-ico">🔢</div>
+                <div>
+                  <div class="t-title">自动步骤编号（Step 1, 2...）</div>
+                  <div class="t-desc">箭头正下方缺漏补齐、错号改正、同行齐平</div>
+                </div>
+              </div>
+              <span class="switch-ui"><input type="checkbox" id="cfg_add_step_labels" /><span class="switch-track"></span></span>
+            </label>
+
+            <label class="t-card" id="pill_comp">
+              <div class="t-card-left">
+                <div class="t-ico">🏷️</div>
+                <div>
+                  <div class="t-title">自动化合物编号（1, 2, 3...）</div>
+                  <div class="t-desc">紧贴分子正下方顺序编号，不压投料量</div>
+                </div>
+              </div>
+              <span class="switch-ui"><input type="checkbox" id="cfg_add_comp_labels" /><span class="switch-track"></span></span>
+            </label>
+
+            <label class="t-card sub-card sub-disabled" id="pill_comp_above">
+              <div class="t-card-left">
+                <div class="t-ico" style="width:22px;height:22px;font-size:12px;">↳</div>
+                <div>
+                  <div class="t-title" style="font-size:12px;">箭头上方结构式也一起编号</div>
+                  <div class="t-desc">按反应顺序顺延标注在上方试剂结构式顶部</div>
+                </div>
+              </div>
+              <span class="switch-ui"><input type="checkbox" id="cfg_comp_number_above_arrow" /><span class="switch-track"></span></span>
+            </label>
+
+            <label class="t-card on-teal" id="pill_sub">
+              <div class="t-card-left">
+                <div class="t-ico">🧪</div>
+                <div>
+                  <div class="t-title">自动化学式下角标</div>
+                  <div class="t-desc">BF3·Et2O → BF₃·Et₂O，K₂CO₃，H₂O</div>
+                </div>
+              </div>
+              <span class="switch-ui"><input type="checkbox" id="cfg_auto_subscript_conditions" checked /><span class="switch-track"></span></span>
+            </label>
+          </div>
+
+          <div class="sec-label" style="margin-top:12px;">排版对齐选项</div>
+          <div class="align-grid">
+            <label class="a-tile" id="pill_unify_arr">
+              <div class="a-tile-top">
+                <span class="a-tile-name">📏 箭头等长</span>
+                <input type="checkbox" id="cfg_unify_arrow_length" />
+              </div>
+              <div class="a-tile-desc">全图统一长度（不选则自适应）</div>
+            </label>
+
+            <label class="a-tile on" id="pill_left">
+              <div class="a-tile-top">
+                <span class="a-tile-name">📐 多行左对齐</span>
+                <input type="checkbox" id="cfg_align_rows_left" checked />
+              </div>
+              <div class="a-tile-desc">折行各行起止左边界齐平</div>
+            </label>
+
+            <label class="a-tile on" id="pill_label_y">
+              <div class="a-tile-top">
+                <span class="a-tile-name">⚖️ 编号等高</span>
+                <input type="checkbox" id="cfg_unify_row_label_y" checked />
+              </div>
+              <div class="a-tile-desc">同行编号保持同一水平线</div>
+            </label>
+
+            <label class="a-tile" id="pill_center">
+              <div class="a-tile-top">
+                <span class="a-tile-name">🎯 强制居中</span>
+                <input type="checkbox" id="cfg_center_text_justification" />
+              </div>
+              <div class="a-tile-desc">改写原文本对齐属性为居中</div>
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. 步骤与化合物编号详细微调（可折叠，不占屏） -->
       <details class="panel">
         <summary>
-          <span>2. 步骤 & 化合物编号细节设置（前缀/起始号/字号）</span>
+          <span>⚙️ 步骤 & 化合物编号细节（前缀 / 起始号 / 字号）</span>
           <span class="sum-arrow">▶</span>
         </summary>
         <div class="panel-body">
@@ -439,10 +585,10 @@
         </div>
       </details>
 
-      <!-- 3. 大范围精细排版参数（可折叠，需要微调间距时展开） -->
+      <!-- 4. 大范围精细排版参数（可折叠，需要微调间距时展开） -->
       <details class="panel">
         <summary>
-          <span>3. 精细间距参数微调（默认 RXN 标准）</span>
+          <span>🎛️ 精细间距参数微调（默认 RXN 标准）</span>
           <span class="sum-arrow">▶</span>
         </summary>
         <div class="panel-body">
@@ -531,29 +677,6 @@
     </aside>
 
     <main class="main-col">
-      <!-- ⚡ 高频常用功能置顶快捷栏（免滚屏，随手点选） -->
-      <div class="quick-bar">
-        <div class="quick-bar-head">
-          <span class="quick-bar-title">⚡ 常用功能一键开关（点选立即刷新预览）</span>
-          <div style="display:flex;align-items:center;gap:10px;">
-            <label class="check-row" style="margin:0;font-size:12px;">
-              <input type="checkbox" id="toggleGuides" checked /> 对齐辅助线
-            </label>
-            <button class="btn btn-primary btn-sm" id="btnDownload2">⬇ 导出对齐后的 .cdxml</button>
-          </div>
-        </div>
-        <div class="quick-pills">
-          <label class="q-pill" id="pill_step"><input type="checkbox" id="cfg_add_step_labels" /> 自动步骤编号 (Step 1, 2...)</label>
-          <label class="q-pill" id="pill_comp"><input type="checkbox" id="cfg_add_comp_labels" /> 自动化合物编号 (1, 2, 3...)</label>
-          <label class="q-pill sub-disabled" id="pill_comp_above"><input type="checkbox" id="cfg_comp_number_above_arrow" /> 箭头上方结构式也编号</label>
-          <label class="q-pill on" id="pill_sub"><input type="checkbox" id="cfg_auto_subscript_conditions" checked /> 自动化学式下角标 (BF₃·Et₂O)</label>
-          <label class="q-pill" id="pill_unify_arr"><input type="checkbox" id="cfg_unify_arrow_length" /> 全局统一箭头长度</label>
-          <label class="q-pill on" id="pill_left"><input type="checkbox" id="cfg_align_rows_left" checked /> 多行左侧统一对齐</label>
-          <label class="q-pill on" id="pill_label_y"><input type="checkbox" id="cfg_unify_row_label_y" checked /> 同行编号等高</label>
-          <label class="q-pill" id="pill_center"><input type="checkbox" id="cfg_center_text_justification" /> 强制文本居中属性</label>
-        </div>
-      </div>
-
       <div class="panel" id="pptxPanel" style="display:none">
         <div class="panel-header">
           <h2 id="pptxPanelTitle">📊 PPT 全文逐页体检报告</h2>
@@ -571,6 +694,12 @@
       <div class="summary-bar">
         <div class="badges" id="summaryBadges">
           <span class="badge badge-info">等待导入文件（支持 .pptx / .cdxml / .cdx）</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;">
+          <label class="check-row" style="margin:0;">
+            <input type="checkbox" id="toggleGuides" checked /> 显示对齐辅助线
+          </label>
+          <button class="btn btn-primary btn-sm" id="btnDownload2">⬇ 导出对齐后的 .cdxml</button>
         </div>
       </div>
 
@@ -3670,10 +3799,10 @@
 
     function syncPillStyles() {
       const bind = [
-        ["pill_step", "cfg_add_step_labels", "on"],
+        ["pill_step", "cfg_add_step_labels", "on-blue"],
         ["pill_comp", "cfg_add_comp_labels", "on-green"],
         ["pill_comp_above", "cfg_comp_number_above_arrow", "on-green"],
-        ["pill_sub", "cfg_auto_subscript_conditions", "on"],
+        ["pill_sub", "cfg_auto_subscript_conditions", "on-teal"],
         ["pill_unify_arr", "cfg_unify_arrow_length", "on"],
         ["pill_left", "cfg_align_rows_left", "on"],
         ["pill_label_y", "cfg_unify_row_label_y", "on"],
