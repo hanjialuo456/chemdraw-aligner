@@ -249,7 +249,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.11 · 构建于 2026-12-22 12:06:08</span>
+          <span class="version-pill" id="buildInfo">v1.12 · 构建于 2026-12-22 20:18:02</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -1346,11 +1346,15 @@
         const a = hArrows[i], b = hArrows[j];
         const overlapX = Math.min(a.bbox.right, b.bbox.right) - Math.max(a.bbox.left, b.bbox.left);
         const minW = Math.min(a.bbox.width, b.bbox.width);
-        if (minW > 0 && overlapX >= minW * 0.4 && Math.abs(a.bbox.cy - b.bbox.cy) > 18.0) {
+        const sameCol = (minW > 0 && overlapX >= minW * 0.25) || Math.abs(a.bbox.cx - b.bbox.cx) <= 24.0;
+        const dyArrows = Math.abs(a.bbox.cy - b.bbox.cy);
+        if (sameCol && dyArrows > 10.0 && dyArrows <= 95.0) {
           const lower = a.bbox.cy > b.bbox.cy ? a : b;
           const upper = a.bbox.cy > b.bbox.cy ? b : a;
-          const onAnotherMainRow = rowMeta.some(meta => Math.abs(lower.bbox.cy - meta.cy) <= 28.0 &&
-            Math.abs(upper.bbox.cy - meta.cy) > 60.0);
+          const onAnotherMainRow = rowMeta.some(meta =>
+            Math.abs(lower.bbox.cy - meta.cy) <= 38.0 &&
+            Math.abs(upper.bbox.cy - meta.cy) > 55.0
+          );
           if (!onAnotherMainRow) {
             forcedTrackArrows.add(lower);
           }
@@ -1365,7 +1369,7 @@
         let bestMainI = -1, bestDy = Infinity;
         for (let i = 0; i < rows.length; i++) {
           const dy = Math.abs(arr.bbox.cy - rowMeta[i].cy);
-          if (dy <= 40.0 && dy < bestDy) {
+          if (dy <= 32.0 && dy < bestDy) {
             bestDy = dy;
             bestMainI = i;
           }
@@ -1817,8 +1821,10 @@
         }
         for (const [aid, tarr] of Object.entries(row.track_arrows)) {
           if (arrMap[aid]) {
-            const dx = Math.abs(tarr.bbox.cx - arrMap[aid].bbox.cx);
-            if (dx > tol * 2) { colOffIds.push(tarr.obj_id); maxColDx = Math.max(maxColDx, dx); }
+            const ma = arrMap[aid];
+            const insideMain = (tarr.bbox.left >= ma.bbox.left - tol) && (tarr.bbox.right <= ma.bbox.right + tol);
+            const dx = Math.abs(tarr.bbox.cx - ma.bbox.cx);
+            if (!insideMain && dx > tol * 2) { colOffIds.push(tarr.obj_id); maxColDx = Math.max(maxColDx, dx); }
           }
         }
         if (colOffIds.length) {
@@ -2247,12 +2253,72 @@
         }
         const trackCy = rowMainBottom + Math.max(cfg.track_gap, maxYieldH + 6.0);
 
-        for (const mainArr of row.mainline.filter(o => o.kind === "arrow")) {
+        // 5a. 先对齐每个投料量文字（如 1g、600mg(crude)、并排 1.05 g / 500 mg）-> 正上方对应分子中心，记录占用的左右边界
+        const massSpanByMol = {};
+        for (const mol of row.mainline.filter(o => o.kind === "fragment")) {
+          const mlist = row.track_masses[mol.obj_id];
+          if (!mlist || !mlist.length) continue;
+          mlist.sort((a, b) => a.bbox.left - b.bbox.left);
+          const sideGap = mlist.length > 1 ? 8.0 : 0.0;
+          const totalW = mlist.reduce((s, m) => s + m.bbox.width, 0) + Math.max(0, mlist.length - 1) * sideGap;
+          let curLeft = mol.bbox.cx - totalW / 2.0;
+          const spanLeft = curLeft;
+          for (const mtxt of mlist) {
+            const dx = curLeft - mtxt.bbox.left;
+            const dy = trackCy - mtxt.bbox.cy;
+            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+              E.updateObjectAfterTranslate(mtxt, dx, dy);
+              movedCount++;
+            }
+            if (cfg.center_text_justification) E.setTextCenterJustification(mtxt.element, mtxt.bbox);
+            curLeft += mtxt.bbox.width + sideGap;
+            rowBottom = Math.max(rowBottom, mtxt.bbox.bottom);
+          }
+          massSpanByMol[mol.obj_id] = { left: spanLeft, right: curLeft - sideGap };
+        }
+
+        // 5b. 再对齐每个追踪箭头 -> 正上方主箭头，并自动避让左右两侧超宽投料量文字（防止端头戳进文字）
+        for (let mi = 0; mi < row.mainline.length; mi++) {
+          const mainArr = row.mainline[mi];
+          if (mainArr.kind !== "arrow") continue;
           const ta = row.track_arrows[mainArr.obj_id];
           if (!ta) continue;
+
           const inset = Math.min(3.0, mainArr.bbox.width * 0.05);
+          let taLeft = mainArr.bbox.left + inset;
+          let taRight = mainArr.bbox.right - inset;
+
+          // 查找左侧和右侧最近的主分子投料量边界，确保追踪箭头两端各留至少 6pt 净空
+          for (let li = mi - 1; li >= 0; li--) {
+            if (row.mainline[li].kind === "fragment") {
+              const sp = massSpanByMol[row.mainline[li].obj_id];
+              if (sp) taLeft = Math.max(taLeft, sp.right + 6.0);
+              break;
+            }
+          }
+          for (let ri = mi + 1; ri < row.mainline.length; ri++) {
+            if (row.mainline[ri].kind === "fragment") {
+              const sp = massSpanByMol[row.mainline[ri].obj_id];
+              if (sp) taRight = Math.min(taRight, sp.left - 6.0);
+              break;
+            }
+          }
+          // 保持追踪箭头与主箭头尽量对称，且保底最小长度 14pt
+          if (taRight - taLeft < 14.0) {
+            const mid = (taLeft + taRight) / 2.0;
+            taLeft = mid - 7.0;
+            taRight = mid + 7.0;
+          } else {
+            // 若仅一侧收缩，另一侧可适度保持或对称微调以维持视觉居中
+            const maxHalf = Math.min(mainArr.bbox.cx - taLeft, taRight - mainArr.bbox.cx);
+            if (maxHalf >= 12.0) {
+              taLeft = mainArr.bbox.cx - maxHalf;
+              taRight = mainArr.bbox.cx + maxHalf;
+            }
+          }
+
           const oldBb = ta.bbox;
-          E.setHorizontalArrowGeometry(ta, mainArr.bbox.left + inset, mainArr.bbox.right - inset, trackCy);
+          E.setHorizontalArrowGeometry(ta, taLeft, taRight, trackCy);
           if (Math.abs(oldBb.left - ta.bbox.left) > 0.2 || Math.abs(oldBb.cy - ta.bbox.cy) > 0.2 || Math.abs(oldBb.width - ta.bbox.width) > 0.2) {
             movedCount++;
           }
@@ -2270,27 +2336,6 @@
             }
             if (cfg.center_text_justification) E.setTextCenterJustification(ytxt.element, ytxt.bbox);
             curYb = ytxt.bbox.top - 2.5;
-          }
-        }
-
-        for (const mol of row.mainline.filter(o => o.kind === "fragment")) {
-          const mlist = row.track_masses[mol.obj_id];
-          if (!mlist || !mlist.length) continue;
-          // 按从左到右排序，支持同一分子下方并排多个投料量（如 1.05 g 和 500 mg）整体居中于分子正下方
-          mlist.sort((a, b) => a.bbox.left - b.bbox.left);
-          const sideGap = 12.0;
-          const totalW = mlist.reduce((s, m) => s + m.bbox.width, 0) + Math.max(0, mlist.length - 1) * sideGap;
-          let curLeft = mol.bbox.cx - totalW / 2.0;
-          for (const mtxt of mlist) {
-            const dx = curLeft - mtxt.bbox.left;
-            const dy = trackCy - mtxt.bbox.cy;
-            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-              E.updateObjectAfterTranslate(mtxt, dx, dy);
-              movedCount++;
-            }
-            if (cfg.center_text_justification) E.setTextCenterJustification(mtxt.element, mtxt.bbox);
-            curLeft += mtxt.bbox.width + sideGap;
-            rowBottom = Math.max(rowBottom, mtxt.bbox.bottom);
           }
         }
       }
