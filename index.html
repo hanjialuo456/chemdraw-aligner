@@ -249,7 +249,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.12 · 构建于 2026-12-22 20:18:02</span>
+          <span class="version-pill" id="buildInfo">v1.13 · 构建于 2026-12-22 20:26:20</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -462,6 +462,7 @@
             <input type="range" id="cfg_tolerance_pt" min="0.1" max="10" step="0.1" value="2.0" />
           </div>
 
+          <label class="check-row"><input type="checkbox" id="cfg_auto_subscript_conditions" checked /> 自动为反应条件化学式加下角标（如 BF₃·Et₂O, K₂CO₃, H₂O）</label>
           <label class="check-row"><input type="checkbox" id="cfg_unify_arrow_length" /> 全局统一箭头长度（不勾选则按条件自适应）</label>
           <label class="check-row"><input type="checkbox" id="cfg_align_rows_left" checked /> 多行折行路线左边界统一对齐</label>
           <label class="check-row"><input type="checkbox" id="cfg_unify_row_label_y" checked /> 同行化合物编号保持同一水平高度</label>
@@ -985,11 +986,18 @@
     );
   }
 
-  // ==================== 二进制 .cdx -> .cdxml 转换 ====================
+  // ==================== 二进制 .cdx -> .cdxml 无损转换 ====================
   const CDX_OBJ_TAGS = {
     0x8000: "CDXML", 0x8001: "page", 0x8002: "group", 0x8003: "fragment",
-    0x8004: "n", 0x8005: "b", 0x8006: "t", 0x8007: "graphic", 0x8027: "arrow",
+    0x8004: "n", 0x8005: "b", 0x8006: "t", 0x8007: "graphic",
+    0x8011: "objecttag", 0x8027: "arrow",
   };
+  const CDX_BOND_DISPLAY = {
+    0: "Solid", 1: "Dash", 2: "Hash", 3: "WedgedHashBegin", 4: "WedgedHashEnd",
+    5: "Bold", 6: "WedgeBegin", 7: "WedgeEnd", 8: "Wavy", 9: "HollowWedgeBegin",
+    10: "HollowWedgeEnd", 11: "WavyWedgeBegin", 12: "WavyWedgeEnd", 13: "Dot", 14: "DashDot",
+  };
+  const CDX_BOND_DOUBLE_POS = { 0: "Center", 1: "Right", 2: "Left" };
   const CDX_GRAPHIC_TYPES = { 0: "Undefined", 1: "Line", 2: "Arc", 3: "Rectangle", 4: "Oval", 5: "Orbital", 6: "Bracket", 7: "Symbol" };
   const CDX_ARROW_TYPES = { 0: "NoHead", 1: "HalfHead", 2: "FullHead", 4: "Resonance", 8: "Equilibrium", 16: "Hollow", 32: "RetroSynthetic" };
   const CDX_SYMBOL_TYPES = { 0: "LonePair", 1: "Electron", 2: "RadicalCation", 3: "RadicalAnion", 4: "CirclePlus", 5: "CircleMinus", 6: "Dagger", 7: "DoubleDagger", 8: "Plus", 9: "Minus" };
@@ -1073,30 +1081,90 @@
         cur.setAttribute("BoundingBox", `${fmt2(fixedToPt(lr))} ${fmt2(fixedToPt(tr))} ${fmt2(fixedToPt(rr))} ${fmt2(fixedToPt(br))}`);
       } else if (tag === 0x0402 && propLen >= 2) {
         cur.setAttribute("Element", String(dv.getUint16(pOff, true)));
+      } else if (tag === 0x0403 && propLen >= 1) {
+        const chg = dv.getInt8(pOff);
+        if (chg !== 0) cur.setAttribute("Charge", String(chg));
+      } else if (tag === 0x0407 && propLen >= 2) {
+        cur.setAttribute("NumHydrogens", String(dv.getUint16(pOff, true)));
       } else if (tag === 0x0600 && propLen >= 2) {
         const ov = dv.getUint16(pOff, true);
         const map = { 1: "1", 2: "2", 4: "3", 8: "1.5" };
         cur.setAttribute("Order", map[ov] || "1");
       } else if (tag === 0x0601 && propLen >= 2) {
         const dvVal = dv.getUint16(pOff, true);
-        if (dvVal === 3) cur.setAttribute("Display", "WedgedHashBegin");
-        else if (dvVal === 6) cur.setAttribute("Display", "WedgeBegin");
+        if (CDX_BOND_DISPLAY[dvVal]) cur.setAttribute("Display", CDX_BOND_DISPLAY[dvVal]);
+      } else if (tag === 0x0602 && propLen >= 2) {
+        const dvVal = dv.getUint16(pOff, true);
+        if (CDX_BOND_DISPLAY[dvVal]) cur.setAttribute("Display2", CDX_BOND_DISPLAY[dvVal]);
+      } else if (tag === 0x0603 && propLen >= 2) {
+        const dpVal = dv.getUint16(pOff, true);
+        if (CDX_BOND_DOUBLE_POS[dpVal]) cur.setAttribute("DoublePosition", CDX_BOND_DOUBLE_POS[dpVal]);
       } else if (tag === 0x0604 && propLen >= 4) {
         cur.setAttribute("B", String(dv.getUint32(pOff, true)));
       } else if (tag === 0x0605 && propLen >= 4) {
         cur.setAttribute("E", String(dv.getUint32(pOff, true)));
       } else if (tag === 0x0700 && propLen >= 2) {
+        // 完整解析 CDXString 的 style_runs（每条 10 字节：startIdx, fontId, face, size*20, color），无损保留上下标/加粗/斜体/颜色！
         const runCount = dv.getUint16(pOff, true);
         const textOff = 2 + runCount * 10;
         if (textOff <= propLen) {
           const rawTxt = bytes.subarray(pOff + textOff, pOff + propLen);
-          const txt = decoderUtf8.decode(rawTxt);
-          const sEl = doc.createElement("s");
-          sEl.setAttribute("font", "3");
-          sEl.setAttribute("size", "10");
-          sEl.textContent = txt;
-          cur.appendChild(sEl);
+          const fullTxt = decoderUtf8.decode(rawTxt);
+          if (runCount > 0) {
+            const runs = [];
+            for (let ri = 0; ri < runCount; ri++) {
+              const rOff = pOff + 2 + ri * 10;
+              runs.push({
+                start: dv.getUint16(rOff, true),
+                font: dv.getUint16(rOff + 2, true),
+                face: dv.getUint16(rOff + 4, true),
+                size: dv.getUint16(rOff + 6, true) / 20.0,
+                color: dv.getUint16(rOff + 8, true),
+              });
+            }
+            for (let ri = 0; ri < runs.length; ri++) {
+              const r = runs[ri];
+              const end = ri + 1 < runs.length ? runs[ri + 1].start : fullTxt.length;
+              const seg = fullTxt.slice(r.start, end);
+              if (!seg) continue;
+              const sEl = doc.createElement("s");
+              sEl.setAttribute("font", "3");
+              sEl.setAttribute("size", String(r.size > 0 ? r.size : 10));
+              if (r.face) sEl.setAttribute("face", String(r.face));
+              sEl.textContent = seg;
+              cur.appendChild(sEl);
+            }
+          } else {
+            const sEl = doc.createElement("s");
+            sEl.setAttribute("font", "3");
+            sEl.setAttribute("size", "10");
+            sEl.textContent = fullTxt;
+            cur.appendChild(sEl);
+          }
         }
+      } else if (tag === 0x040A && propLen >= 1) {
+        // Atom Stereo (R/S/r/s)
+        const stMap = { 0: "U", 1: "N", 2: "R", 3: "S", 4: "r", 5: "s", 6: "u" };
+        const sv = dv.getUint8(pOff);
+        if (stMap[sv]) cur.setAttribute("AS", stMap[sv]);
+      } else if (tag === 0x0D00 && propLen >= 2) {
+        // ObjectTag Name (如 "stereo" 用于 (R)/(S) 标注)
+        const rCount = dv.getUint16(pOff, true);
+        const tOff = 2 + rCount * 10;
+        if (tOff <= propLen) {
+          cur.setAttribute("Name", decoderUtf8.decode(bytes.subarray(pOff + tOff, pOff + propLen)));
+        }
+      } else if (tag === 0x0D03 && propLen >= 1) {
+        // ObjectTag PositioningType (0=auto, 1=angle, 2=offset, 3=absolute)
+        const ptMap = { 0: "auto", 1: "angle", 2: "offset", 3: "absolute" };
+        const pv = dv.getUint8(pOff);
+        if (ptMap[pv]) cur.setAttribute("PositioningType", ptMap[pv]);
+      } else if (tag === 0x0D04 && propLen >= 4) {
+        cur.setAttribute("PositioningAngle", String(dv.getInt32(pOff, true)));
+      } else if (tag === 0x0D05 && propLen >= 8) {
+        const oy = dv.getInt32(pOff, true) / 65536.0;
+        const ox = dv.getInt32(pOff + 4, true) / 65536.0;
+        cur.setAttribute("PositioningOffset", `${fmt2(ox)} ${fmt2(oy)}`);
       } else if (tag === 0x0701 && propLen >= 1) {
         const jv = dv.getInt8(pOff);
         if (CDX_JUST[String(jv)]) cur.setAttribute("CaptionJustification", CDX_JUST[String(jv)]);
@@ -1179,6 +1247,8 @@
       comp_font_size: 10.0,
       comp_bold: true,
       comp_gap: 6.0,
+      // 自动化学式下角标（仅作用于反应条件文字，绝不改动分子结构）
+      auto_subscript_conditions: true,
     }, overrides || {});
   }
 
@@ -1236,6 +1306,78 @@
     } else {
       elem.textContent = newText;
     }
+  }
+
+  // 化学式下角标自动格式化（仅作用于反应条件 <t>，绝不修改分子结构 <fragment>）
+  // 匹配合法化学元素/常见有机基团/右括号后紧跟的 1~2 位数字（如 BF3, Et2O, K2CO3, H2O, PPh3, (PPh3)4, CF3, NH4Cl, SOCl2）
+  // 严格避免误改 2eq., 80 °C, -60oC, 12 h, 1:3, 5 mol%, Step 3 等非化学式数字
+  const CHEM_SUB_RE = /(Cl|Br|Na|Li|Cs|Mg|Al|Si|Fe|Cu|Zn|Pd|Pt|Rh|Ru|Ni|Mn|Ti|Sn|Ag|Au|Et|Me|Ph|Bu|Pr|Ac|Tf|Ts|Ms|Boc|Bn|Bz|Cy|Ar|[HBCNOFPSKI)])(\d{1,2})(?![0-9.:°%a-zA-Z]*\s*(?:eq|equiv|mol%|%|°C|oC|h\b|min\b|d\b))/g;
+
+  function applyAutoSubscriptToTextElement(doc, elem) {
+    if (!doc || !elem || elem.tagName !== "t") return false;
+    const sNodes = Array.from(elem.getElementsByTagName("s"));
+    if (!sNodes.length) return false;
+    // 如果原文本已经手工设置过下标 (face & 32)，尊重原样不重复改写
+    if (sNodes.some(s => (Number(s.getAttribute("face") || "0") & 32) !== 0)) return false;
+
+    let changed = false;
+    for (const sNode of sNodes) {
+      const txt = sNode.textContent || "";
+      if (!txt) continue;
+      CHEM_SUB_RE.lastIndex = 0;
+      if (!CHEM_SUB_RE.test(txt)) continue;
+      CHEM_SUB_RE.lastIndex = 0;
+
+      const font = sNode.getAttribute("font") || "3";
+      const size = sNode.getAttribute("size") || "10";
+      const color = sNode.getAttribute("color");
+      const baseFace = Number(sNode.getAttribute("face") || "0");
+
+      const frag = doc.createDocumentFragment();
+      let lastIdx = 0;
+      let m;
+      while ((m = CHEM_SUB_RE.exec(txt)) !== null) {
+        const prefixEnd = m.index + m[1].length;
+        const numStart = prefixEnd;
+        const numEnd = numStart + m[2].length;
+        // 额外保护：若紧接数字后面直接是小数点或冒号（如 1.5, 1:3），跳过
+        const nextCh = txt[numEnd] || "";
+        if (nextCh === "." || nextCh === ":" || nextCh === "/") continue;
+
+        const normalPart = txt.slice(lastIdx, numStart);
+        if (normalPart) {
+          const sn = doc.createElement("s");
+          sn.setAttribute("font", font);
+          sn.setAttribute("size", size);
+          if (color !== null) sn.setAttribute("color", color);
+          if (baseFace) sn.setAttribute("face", String(baseFace));
+          sn.textContent = normalPart;
+          frag.appendChild(sn);
+        }
+        const subEl = doc.createElement("s");
+        subEl.setAttribute("font", font);
+        subEl.setAttribute("size", size);
+        if (color !== null) subEl.setAttribute("color", color);
+        subEl.setAttribute("face", String(baseFace | 32)); // 32 = Subscript
+        subEl.textContent = m[2];
+        frag.appendChild(subEl);
+        lastIdx = numEnd;
+        changed = true;
+      }
+      if (lastIdx < txt.length) {
+        const tail = doc.createElement("s");
+        tail.setAttribute("font", font);
+        tail.setAttribute("size", size);
+        if (color !== null) tail.setAttribute("color", color);
+        if (baseFace) tail.setAttribute("face", String(baseFace));
+        tail.textContent = txt.slice(lastIdx);
+        frag.appendChild(tail);
+      }
+      if (changed && sNode.parentNode) {
+        sNode.parentNode.replaceChild(frag, sNode);
+      }
+    }
+    return changed;
   }
 
   function classifyScheme(objects, cfgStepPrefix, cfgCompPrefix, cfgCompSuffix) {
@@ -2122,6 +2264,9 @@
         let curBottom = (arrLineY - 2.25) - gapAbove;
         for (let i = aboveList.length - 1; i >= 0; i--) {
           const cond = aboveList[i];
+          if (cfg.auto_subscript_conditions && cond.kind === "text") {
+            applyAutoSubscriptToTextElement(doc, cond.element);
+          }
           const dx = arrCx - cond.bbox.cx;
           const dy = curBottom - cond.bbox.bottom;
           if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
@@ -2135,6 +2280,9 @@
         const belowList = row.cond_below[obj.obj_id] || [];
         let curTop = (arrLineY + 1.50) + gapBelow;
         for (const cond of belowList) {
+          if (cfg.auto_subscript_conditions && cond.kind === "text") {
+            applyAutoSubscriptToTextElement(doc, cond.element);
+          }
           const dx = arrCx - cond.bbox.cx;
           const dy = curTop - cond.bbox.top;
           if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
@@ -2244,125 +2392,13 @@
       }
 
       let rowBottom = rowMainBottom;
-
-      if (row.has_track) {
-        let maxYieldH = 0;
-        for (const ylist of Object.values(row.track_yields)) {
-          const yh = ylist.reduce((s, y) => s + y.bbox.height, 0) + gapAbove + 3.0;
-          maxYieldH = Math.max(maxYieldH, yh);
-        }
-        const trackCy = rowMainBottom + Math.max(cfg.track_gap, maxYieldH + 6.0);
-
-        // 5a. 先对齐每个投料量文字（如 1g、600mg(crude)、并排 1.05 g / 500 mg）-> 正上方对应分子中心，记录占用的左右边界
-        const massSpanByMol = {};
-        for (const mol of row.mainline.filter(o => o.kind === "fragment")) {
-          const mlist = row.track_masses[mol.obj_id];
-          if (!mlist || !mlist.length) continue;
-          mlist.sort((a, b) => a.bbox.left - b.bbox.left);
-          const sideGap = mlist.length > 1 ? 8.0 : 0.0;
-          const totalW = mlist.reduce((s, m) => s + m.bbox.width, 0) + Math.max(0, mlist.length - 1) * sideGap;
-          let curLeft = mol.bbox.cx - totalW / 2.0;
-          const spanLeft = curLeft;
-          for (const mtxt of mlist) {
-            const dx = curLeft - mtxt.bbox.left;
-            const dy = trackCy - mtxt.bbox.cy;
-            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-              E.updateObjectAfterTranslate(mtxt, dx, dy);
-              movedCount++;
-            }
-            if (cfg.center_text_justification) E.setTextCenterJustification(mtxt.element, mtxt.bbox);
-            curLeft += mtxt.bbox.width + sideGap;
-            rowBottom = Math.max(rowBottom, mtxt.bbox.bottom);
-          }
-          massSpanByMol[mol.obj_id] = { left: spanLeft, right: curLeft - sideGap };
-        }
-
-        // 5b. 再对齐每个追踪箭头 -> 正上方主箭头，并自动避让左右两侧超宽投料量文字（防止端头戳进文字）
-        for (let mi = 0; mi < row.mainline.length; mi++) {
-          const mainArr = row.mainline[mi];
-          if (mainArr.kind !== "arrow") continue;
-          const ta = row.track_arrows[mainArr.obj_id];
-          if (!ta) continue;
-
-          const inset = Math.min(3.0, mainArr.bbox.width * 0.05);
-          let taLeft = mainArr.bbox.left + inset;
-          let taRight = mainArr.bbox.right - inset;
-
-          // 查找左侧和右侧最近的主分子投料量边界，确保追踪箭头两端各留至少 6pt 净空
-          for (let li = mi - 1; li >= 0; li--) {
-            if (row.mainline[li].kind === "fragment") {
-              const sp = massSpanByMol[row.mainline[li].obj_id];
-              if (sp) taLeft = Math.max(taLeft, sp.right + 6.0);
-              break;
-            }
-          }
-          for (let ri = mi + 1; ri < row.mainline.length; ri++) {
-            if (row.mainline[ri].kind === "fragment") {
-              const sp = massSpanByMol[row.mainline[ri].obj_id];
-              if (sp) taRight = Math.min(taRight, sp.left - 6.0);
-              break;
-            }
-          }
-          // 保持追踪箭头与主箭头尽量对称，且保底最小长度 14pt
-          if (taRight - taLeft < 14.0) {
-            const mid = (taLeft + taRight) / 2.0;
-            taLeft = mid - 7.0;
-            taRight = mid + 7.0;
-          } else {
-            // 若仅一侧收缩，另一侧可适度保持或对称微调以维持视觉居中
-            const maxHalf = Math.min(mainArr.bbox.cx - taLeft, taRight - mainArr.bbox.cx);
-            if (maxHalf >= 12.0) {
-              taLeft = mainArr.bbox.cx - maxHalf;
-              taRight = mainArr.bbox.cx + maxHalf;
-            }
-          }
-
-          const oldBb = ta.bbox;
-          E.setHorizontalArrowGeometry(ta, taLeft, taRight, trackCy);
-          if (Math.abs(oldBb.left - ta.bbox.left) > 0.2 || Math.abs(oldBb.cy - ta.bbox.cy) > 0.2 || Math.abs(oldBb.width - ta.bbox.width) > 0.2) {
-            movedCount++;
-          }
-          rowBottom = Math.max(rowBottom, ta.bbox.bottom);
-
-          const ylist = row.track_yields[ta.obj_id] || [];
-          let curYb = (trackCy - 2.25) - gapAbove;
-          for (let i = ylist.length - 1; i >= 0; i--) {
-            const ytxt = ylist[i];
-            const dx = ta.bbox.cx - ytxt.bbox.cx;
-            const dy = curYb - ytxt.bbox.bottom;
-            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-              E.updateObjectAfterTranslate(ytxt, dx, dy);
-              movedCount++;
-            }
-            if (cfg.center_text_justification) E.setTextCenterJustification(ytxt.element, ytxt.bbox);
-            curYb = ytxt.bbox.top - 2.5;
-          }
-        }
-      }
-
       const molsInRow = row.mainline.filter(o => o.kind === "fragment");
-      const baseLabelY = rowBottom + (row.has_track ? 5.0 : cfg.label_gap);
-      for (const mol of molsInRow) {
-        const lbs = row.labels_below[mol.obj_id] || [];
-        if (!lbs.length) continue;
-        let curTop = (cfg.unify_row_label_y || row.has_track) ? baseLabelY : (mol.bbox.bottom + cfg.label_gap);
-        for (const lb of lbs) {
-          const dx = mol.bbox.cx - lb.bbox.cx;
-          const dy = curTop - lb.bbox.top;
-          if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-            E.updateObjectAfterTranslate(lb, dx, dy);
-            movedCount++;
-          }
-          if (cfg.center_text_justification) E.setTextCenterJustification(lb.element, lb.bbox);
-          curTop = lb.bbox.bottom + 2.5;
-          rowBottom = Math.max(rowBottom, lb.bbox.bottom);
-        }
-      }
 
-      // 7. 化合物编号处理：支持主干分子 + 可选的箭头上方试剂结构式（纠错、补齐、顺延、去重、统一水平基线）
+      // 5. 先排布化合物编号（紧贴分子结构正下方居中，同行统一水平线，不再被追踪轨挤到最底下！）
       const cFont = Math.max(6, Number(cfg.comp_font_size) || 10);
       const cGap = Math.max(0, Number(cfg.comp_gap) ?? 6.0);
-      const rowUniformCompTop = rowBottom + cGap;
+      const rowMolBottom = molsInRow.length ? Math.max(...molsInRow.map(m => m.bbox.bottom)) : rowMainBottom;
+      const rowUniformCompTop = Math.max(rowMolBottom, rowMainBottom) + cGap;
 
       function upsertCompLabelForFrag(fragObj, targetCx, targetTop, sTxt) {
         const existing = row.comp_labels[fragObj.obj_id] || [];
@@ -2433,14 +2469,12 @@
       }
 
       if (cfg.add_comp_labels) {
-        // 7a. 主干分子下方统一编号
         for (const mol of molsInRow) {
           const sTxt = compTextByFrag[mol.obj_id];
           if (!sTxt) continue;
           const btm = upsertCompLabelForFrag(mol, mol.bbox.cx, rowUniformCompTop, sTxt);
           rowBottom = Math.max(rowBottom, btm);
         }
-        // 7b. 箭头上方结构式：可编可不编
         for (const ma of row.mainline.filter(o => o.kind === "arrow")) {
           const aboveStructs = (row.cond_above[ma.obj_id] || []).filter(c => c.kind === "fragment");
           for (const stFrag of aboveStructs) {
@@ -2449,7 +2483,6 @@
               const topAboveStruct = stFrag.bbox.top - Math.min(cGap, 6.0) - estH;
               upsertCompLabelForFrag(stFrag, stFrag.bbox.cx, topAboveStruct, compTextByFrag[stFrag.obj_id]);
             } else {
-              // 不给箭头上方结构式编号时，清理它身上残留的旧编号
               const oldList = row.comp_labels[stFrag.obj_id] || [];
               for (const old of oldList) {
                 if (old.element && old.element.parentNode) old.element.parentNode.removeChild(old.element);
@@ -2462,7 +2495,6 @@
           }
         }
       } else {
-        // 未开启自动化合物编号时，仍将原图已有的分子编号居中对齐在同行同一水平线上
         for (const mol of molsInRow) {
           const existing = row.comp_labels[mol.obj_id] || [];
           if (!existing.length) continue;
@@ -2477,6 +2509,116 @@
             curTop = lb.bbox.bottom + 2.5;
             rowBottom = Math.max(rowBottom, lb.bbox.bottom);
           }
+        }
+      }
+
+      // 6. 再排布本行下方的投料量/产率追踪轨（自动在分子编号下方留白，绝不重叠）
+      if (row.has_track) {
+        let maxYieldH = 0;
+        for (const ylist of Object.values(row.track_yields)) {
+          const yh = ylist.reduce((s, y) => s + y.bbox.height, 0) + gapAbove + 3.0;
+          maxYieldH = Math.max(maxYieldH, yh);
+        }
+        const trackCy = rowBottom + Math.max(cfg.track_gap, maxYieldH + 6.0);
+
+        const massSpanByMol = {};
+        for (const mol of molsInRow) {
+          const mlist = row.track_masses[mol.obj_id];
+          if (!mlist || !mlist.length) continue;
+          mlist.sort((a, b) => a.bbox.left - b.bbox.left);
+          const sideGap = mlist.length > 1 ? 8.0 : 0.0;
+          const totalW = mlist.reduce((s, m) => s + m.bbox.width, 0) + Math.max(0, mlist.length - 1) * sideGap;
+          let curLeft = mol.bbox.cx - totalW / 2.0;
+          const spanLeft = curLeft;
+          for (const mtxt of mlist) {
+            const dx = curLeft - mtxt.bbox.left;
+            const dy = trackCy - mtxt.bbox.cy;
+            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+              E.updateObjectAfterTranslate(mtxt, dx, dy);
+              movedCount++;
+            }
+            if (cfg.center_text_justification) E.setTextCenterJustification(mtxt.element, mtxt.bbox);
+            curLeft += mtxt.bbox.width + sideGap;
+            rowBottom = Math.max(rowBottom, mtxt.bbox.bottom);
+          }
+          massSpanByMol[mol.obj_id] = { left: spanLeft, right: curLeft - sideGap };
+        }
+
+        for (let mi = 0; mi < row.mainline.length; mi++) {
+          const mainArr = row.mainline[mi];
+          if (mainArr.kind !== "arrow") continue;
+          const ta = row.track_arrows[mainArr.obj_id];
+          if (!ta) continue;
+
+          const inset = Math.min(3.0, mainArr.bbox.width * 0.05);
+          let taLeft = mainArr.bbox.left + inset;
+          let taRight = mainArr.bbox.right - inset;
+
+          for (let li = mi - 1; li >= 0; li--) {
+            if (row.mainline[li].kind === "fragment") {
+              const sp = massSpanByMol[row.mainline[li].obj_id];
+              if (sp) taLeft = Math.max(taLeft, sp.right + 6.0);
+              break;
+            }
+          }
+          for (let ri = mi + 1; ri < row.mainline.length; ri++) {
+            if (row.mainline[ri].kind === "fragment") {
+              const sp = massSpanByMol[row.mainline[ri].obj_id];
+              if (sp) taRight = Math.min(taRight, sp.left - 6.0);
+              break;
+            }
+          }
+          if (taRight - taLeft < 14.0) {
+            const mid = (taLeft + taRight) / 2.0;
+            taLeft = mid - 7.0;
+            taRight = mid + 7.0;
+          } else {
+            const maxHalf = Math.min(mainArr.bbox.cx - taLeft, taRight - mainArr.bbox.cx);
+            if (maxHalf >= 12.0) {
+              taLeft = mainArr.bbox.cx - maxHalf;
+              taRight = mainArr.bbox.cx + maxHalf;
+            }
+          }
+
+          const oldBb = ta.bbox;
+          E.setHorizontalArrowGeometry(ta, taLeft, taRight, trackCy);
+          if (Math.abs(oldBb.left - ta.bbox.left) > 0.2 || Math.abs(oldBb.cy - ta.bbox.cy) > 0.2 || Math.abs(oldBb.width - ta.bbox.width) > 0.2) {
+            movedCount++;
+          }
+          rowBottom = Math.max(rowBottom, ta.bbox.bottom);
+
+          const ylist = row.track_yields[ta.obj_id] || [];
+          let curYb = (trackCy - 2.25) - gapAbove;
+          for (let i = ylist.length - 1; i >= 0; i--) {
+            const ytxt = ylist[i];
+            const dx = ta.bbox.cx - ytxt.bbox.cx;
+            const dy = curYb - ytxt.bbox.bottom;
+            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+              E.updateObjectAfterTranslate(ytxt, dx, dy);
+              movedCount++;
+            }
+            if (cfg.center_text_justification) E.setTextCenterJustification(ytxt.element, ytxt.bbox);
+            curYb = ytxt.bbox.top - 2.5;
+          }
+        }
+      }
+
+      // 7. 其他备注标签（如 on hold、GDI21-A080-KM、QYRF467）排在最下方居中
+      const baseLabelY = rowBottom + (row.has_track ? 5.0 : cfg.label_gap);
+      for (const mol of molsInRow) {
+        const lbs = row.labels_below[mol.obj_id] || [];
+        if (!lbs.length) continue;
+        let curTop = (cfg.unify_row_label_y || row.has_track) ? baseLabelY : (mol.bbox.bottom + cfg.label_gap);
+        for (const lb of lbs) {
+          const dx = mol.bbox.cx - lb.bbox.cx;
+          const dy = curTop - lb.bbox.top;
+          if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+            E.updateObjectAfterTranslate(lb, dx, dy);
+            movedCount++;
+          }
+          if (cfg.center_text_justification) E.setTextCenterJustification(lb.element, lb.bbox);
+          curTop = lb.bbox.bottom + 2.5;
+          rowBottom = Math.max(rowBottom, lb.bbox.bottom);
         }
       }
 
@@ -3060,6 +3202,7 @@
         comp_font_size: Number(document.getElementById("num_comp_font_size").value) || 10,
         comp_gap: Number(document.getElementById("num_comp_gap").value),
         comp_bold: document.getElementById("cfg_comp_bold").checked,
+        auto_subscript_conditions: document.getElementById("cfg_auto_subscript_conditions").checked,
       };
     }
 
@@ -3450,7 +3593,7 @@
     });
     ["cfg_step_prefix", "cfg_step_start", "cfg_step_bold",
      "cfg_comp_number_above_arrow", "cfg_comp_prefix", "cfg_comp_suffix", "cfg_comp_start", "cfg_comp_bold",
-     "cfg_unify_arrow_length", "cfg_align_rows_left", "cfg_unify_row_label_y", "cfg_center_text_justification"]
+     "cfg_auto_subscript_conditions", "cfg_unify_arrow_length", "cfg_align_rows_left", "cfg_unify_row_label_y", "cfg_center_text_justification"]
       .forEach(id => document.getElementById(id).addEventListener("input", scheduleAnalyze));
 
     document.querySelectorAll(".preset-btn").forEach(btn => {
