@@ -249,7 +249,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.8 · 构建于 2026-12-21 21:48:42</span>
+          <span class="version-pill" id="buildInfo">v1.9 · 构建于 2026-12-22 08:14:10</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -328,10 +328,59 @@
         </div>
       </div>
 
-      <!-- 3. 大范围精细排版参数 -->
+      <!-- 3. 化合物下方自动编号（支持箭头上方结构式可选编号） -->
       <div class="panel">
         <div class="panel-header">
-          <h2>3. 精细排版参数（默认 RXN 标准）</h2>
+          <h2>3. 化合物下方自动编号（智能纠错与补齐）</h2>
+        </div>
+        <div class="panel-body">
+          <label class="check-row" style="margin-top:0;font-weight:700;color:#047857;">
+            <input type="checkbox" id="cfg_add_comp_labels" /> 自动纠错、补齐并顺序编号化合物 (1, 2, 3...)
+          </label>
+          <div style="font-size:11.5px;color:#64748b;margin:-2px 0 6px 23px;">
+            缺漏自动补齐、错号原地改正、同行严格齐平；自动避让投料量（1g / 600mg）不重叠。
+          </div>
+          <div id="compSubControls" class="step-sub-controls disabled">
+            <label class="check-row" style="margin:0 0 8px;font-weight:600;color:#1e40af;">
+              <input type="checkbox" id="cfg_comp_number_above_arrow" /> 同时给箭头上方的试剂结构式编号
+            </label>
+            <div style="display:grid;grid-template-columns:1fr 1fr 0.85fr;gap:8px;">
+              <div class="field-box">
+                <label>前缀（如 Int-）</label>
+                <input type="text" class="text-input" id="cfg_comp_prefix" value="" placeholder="留空为纯数字" />
+              </div>
+              <div class="field-box">
+                <label>后缀（如 a）</label>
+                <input type="text" class="text-input" id="cfg_comp_suffix" value="" placeholder="如 1a 填 a" />
+              </div>
+              <div class="field-box">
+                <label>起始序号</label>
+                <input type="number" class="text-input" id="cfg_comp_start" min="1" max="999" step="1" value="1" />
+              </div>
+            </div>
+            <div class="ctrl-group" style="margin-top:10px;">
+              <div class="ctrl-label">
+                <span>编号字号</span>
+                <span class="num-wrap"><input type="number" class="num-input" id="num_comp_font_size" min="6" max="24" step="0.5" value="10" /><span class="unit-lbl">pt</span></span>
+              </div>
+              <input type="range" id="cfg_comp_font_size" min="6" max="24" step="0.5" value="10" />
+            </div>
+            <div class="ctrl-group">
+              <div class="ctrl-label">
+                <span>与分子 / 追踪行的间距</span>
+                <span class="num-wrap"><input type="number" class="num-input" id="num_comp_gap" min="0" max="40" step="0.5" value="6" /><span class="unit-lbl">pt</span></span>
+              </div>
+              <input type="range" id="cfg_comp_gap" min="0" max="40" step="0.5" value="6" />
+            </div>
+            <label class="check-row"><input type="checkbox" id="cfg_comp_bold" checked /> 化合物编号加粗（化学文献/PPT 惯例）</label>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. 大范围精细排版参数 -->
+      <div class="panel">
+        <div class="panel-header">
+          <h2>4. 精细排版参数（默认 RXN 标准）</h2>
           <button class="btn btn-outline btn-xs" id="btnResetRxn">↺ 恢复默认</button>
         </div>
         <div class="panel-body">
@@ -1121,6 +1170,15 @@
       step_font_size: 10.0,
       step_bold: true,
       step_gap: 4.0,
+      // 自动化合物编号配置
+      add_comp_labels: false,
+      comp_number_above_arrow: false,
+      comp_prefix: "",
+      comp_suffix: "",
+      comp_start: 1,
+      comp_font_size: 10.0,
+      comp_bold: true,
+      comp_gap: 6.0,
     }, overrides || {});
   }
 
@@ -1146,6 +1204,25 @@
     return false;
   }
 
+  function isCompoundLabelText(text, customPrefix, customSuffix) {
+    const t = (text || "").trim();
+    if (!t || t.includes("\n")) return false;
+    // 排除投料量/质量/产率/粗品等常见非编号文字
+    if (/%$/i.test(t) || /\b(mg|kg|ug|g|ml|ul|l|mol|mmol|eq|equiv|crude|rt|r\.t\.)\b/i.test(t) || /^\d+(?:\.\d+)?\s*(?:mg|kg|ug|g|ml|ul|l|%)$/i.test(t)) {
+      return false;
+    }
+    // 常见化合物编号：纯数字(1, 2)、数字+单字母(1a, 2b)、Int-1 / SM-1 / S1 / Cpd 1 / Comp-1 / P1
+    if (/^\d{1,3}[a-z]?$/i.test(t)) return true;
+    if (/^(?:int|sm|s|cpd|comp|p|m|a|b|c)[-\s.]?\d{1,3}[a-z]?$/i.test(t)) return true;
+    const pref = (customPrefix || "").trim();
+    const suff = (customSuffix || "").trim();
+    if (pref || suff) {
+      const re = new RegExp(`^${escapeRegex(pref)}\\s*\\d{1,3}\\s*${escapeRegex(suff)}$`, "i");
+      if (re.test(t)) return true;
+    }
+    return false;
+  }
+
   function setExistingTextContent(elem, newText, fontSize, bold) {
     const sNodes = elem.getElementsByTagName("s");
     if (sNodes.length > 0) {
@@ -1161,7 +1238,7 @@
     }
   }
 
-  function classifyScheme(objects, cfgStepPrefix) {
+  function classifyScheme(objects, cfgStepPrefix, cfgCompPrefix, cfgCompSuffix) {
     const mols = objects.filter(o => o.kind === "fragment");
     const hArrows = objects.filter(o => o.kind === "arrow" && (o.arrow_dir === "right" || o.arrow_dir === "left"));
     const pluses = objects.filter(o => o.kind === "plus");
@@ -1217,6 +1294,7 @@
         cond_above: {},
         cond_below: {},
         step_labels: {},
+        comp_labels: {},
         labels_below: {},
         track_arrows: {},
         track_yields: {},
@@ -1515,28 +1593,71 @@
         }
       }
 
+      // 规则 1.5：从分子下方标签中分离出“化合物编号”归入 row.comp_labels，并识别箭头上方结构式正上方的已有编号
+      for (const mol of row.mainline.filter(o => o.kind === "fragment")) {
+        const lbs = row.labels_below[mol.obj_id] || [];
+        const keepLbs = [];
+        for (const lb of lbs) {
+          if (lb.kind === "text" && isCompoundLabelText(lb.text, cfgCompPrefix, cfgCompSuffix)) {
+            lb.role = "comp_label";
+            (row.comp_labels[mol.obj_id] ||= []).push(lb);
+          } else {
+            keepLbs.push(lb);
+          }
+        }
+        row.labels_below[mol.obj_id] = keepLbs;
+      }
+
       // 规则 2：如果某条主箭头上方存在结构式（kind === "fragment"），则把该箭头上方的文字反应条件自动移到箭头下方
       for (const ma of row.mainline.filter(o => o.kind === "arrow")) {
         const aboveList = row.cond_above[ma.obj_id] || [];
-        const hasStructAbove = aboveList.some(c => c.kind === "fragment");
-        if (hasStructAbove) {
+        const structAbove = aboveList.find(c => c.kind === "fragment");
+        if (structAbove) {
           const keepAbove = [];
           const moveBelow = [];
           for (const c of aboveList) {
             if (c.kind === "fragment") {
               keepAbove.push(c);
+            } else if (c.kind === "text" && isCompoundLabelText(c.text, cfgCompPrefix, cfgCompSuffix)) {
+              // 箭头上方结构式自带的已有编号，单独归入 comp_labels[structAbove.obj_id]
+              c.role = "comp_label";
+              c.attached_to = structAbove.obj_id;
+              (row.comp_labels[structAbove.obj_id] ||= []).push(c);
             } else {
               c.role = "cond_below";
               moveBelow.push(c);
             }
           }
-          if (moveBelow.length) {
+          if (moveBelow.length || keepAbove.length !== aboveList.length) {
             row.cond_above[ma.obj_id] = keepAbove;
-            row.cond_below[ma.obj_id] = [...moveBelow, ...(row.cond_below[ma.obj_id] || [])];
+            if (moveBelow.length) {
+              row.cond_below[ma.obj_id] = [...moveBelow, ...(row.cond_below[ma.obj_id] || [])];
+            }
           }
         }
       }
-      for (const dict of [row.cond_above, row.cond_below, row.step_labels, row.labels_below, row.track_yields]) {
+
+      // 同时检查未归属文本（unattached）中是否有写在箭头上方结构式正上方的已有化合物编号
+      for (const ma of row.mainline.filter(o => o.kind === "arrow")) {
+        const structs = (row.cond_above[ma.obj_id] || []).filter(c => c.kind === "fragment");
+        for (const stFrag of structs) {
+          for (let ui = unattached.length - 1; ui >= 0; ui--) {
+            const ut = unattached[ui];
+            if (ut.kind !== "text") continue;
+            if (!isCompoundLabelText(ut.text, cfgCompPrefix, cfgCompSuffix)) continue;
+            if (Math.abs(ut.bbox.cx - stFrag.bbox.cx) <= Math.max(30, stFrag.bbox.width * 0.8) &&
+                ut.bbox.bottom <= stFrag.bbox.top + 8 && (stFrag.bbox.top - ut.bbox.bottom) <= 28) {
+              ut.role = "comp_label";
+              ut.row_index = row.row_index;
+              ut.attached_to = stFrag.obj_id;
+              (row.comp_labels[stFrag.obj_id] ||= []).push(ut);
+              unattached.splice(ui, 1);
+            }
+          }
+        }
+      }
+
+      for (const dict of [row.cond_above, row.cond_below, row.step_labels, row.comp_labels, row.labels_below, row.track_yields]) {
         for (const k of Object.keys(dict)) dict[k].sort((a, b) => a.bbox.top - b.bbox.top);
       }
     }
@@ -1774,6 +1895,53 @@
       }
     }
 
+    // 9. 化合物编号缺漏与错号检查（开启自动化合物编号时检查全部主分子 + 可选的箭头上方结构式）
+    if (cfg.add_comp_labels) {
+      let expectedNum = Math.max(1, Math.round(Number(cfg.comp_start) || 1));
+      const pref = cfg.comp_prefix ?? "";
+      const suff = cfg.comp_suffix ?? "";
+      for (const row of rows) {
+        const rNum = row.row_index + 1;
+        let idxInRow = 0;
+        for (const obj of row.mainline) {
+          const targets = [];
+          if (obj.kind === "fragment") {
+            targets.push({ frag: obj, desc: `第 ${rNum} 行主路线分子` });
+          } else if (obj.kind === "arrow" && cfg.comp_number_above_arrow) {
+            for (const c of (row.cond_above[obj.obj_id] || [])) {
+              if (c.kind === "fragment") targets.push({ frag: c, desc: `第 ${rNum} 行箭头上方结构式` });
+            }
+          }
+          for (const t of targets) {
+            idxInRow++;
+            const expectedText = `${pref}${expectedNum}${suff}`;
+            const existing = row.comp_labels[t.frag.obj_id] || [];
+            if (!existing.length) {
+              issues.push({
+                severity: "warn",
+                category: "化合物编号缺失",
+                message: `${t.desc}（#${idxInRow}）缺少编号，将自动补齐为 “${expectedText}”。`,
+                object_ids: [t.frag.obj_id],
+                deviation_pt: 0,
+              });
+            } else {
+              const actualText = (existing[0].text || "").trim();
+              if (actualText !== expectedText.trim()) {
+                issues.push({
+                  severity: "error",
+                  category: "化合物编号错乱",
+                  message: `${t.desc}（#${idxInRow}）原编号为 “${actualText}”，顺序有误，将自动更正为 “${expectedText}”。`,
+                  object_ids: [existing[0].obj_id, t.frag.obj_id],
+                  deviation_pt: 0,
+                });
+              }
+            }
+            expectedNum++;
+          }
+        }
+      }
+    }
+
     return issues;
   }
 
@@ -1809,6 +1977,27 @@
     let stepCounter = Math.max(1, Math.round(Number(cfg.step_start) || 1));
     const stepTextByArrow = {};
 
+    // 预分配化合物编号（按从左到右自然反应顺序：主干分子 + 可选的箭头上方结构式）
+    let compCounter = Math.max(1, Math.round(Number(cfg.comp_start) || 1));
+    const compTextByFrag = {};
+    if (cfg.add_comp_labels) {
+      const cPref = cfg.comp_prefix ?? "";
+      const cSuff = cfg.comp_suffix ?? "";
+      for (const row of rows) {
+        for (const obj of row.mainline) {
+          if (obj.kind === "fragment") {
+            compTextByFrag[obj.obj_id] = `${cPref}${compCounter++}${cSuff}`;
+          } else if (obj.kind === "arrow" && cfg.comp_number_above_arrow) {
+            for (const c of (row.cond_above[obj.obj_id] || [])) {
+              if (c.kind === "fragment") {
+                compTextByFrag[c.obj_id] = `${cPref}${compCounter++}${cSuff}`;
+              }
+            }
+          }
+        }
+      }
+    }
+
     for (const row of rows) {
       for (const obj of row.mainline) {
         if (obj.kind !== "arrow") continue;
@@ -1837,9 +2026,14 @@
       if (!row.mainline.length) continue;
 
       const maxMainHalfH = Math.max(...row.mainline.map(o => o.bbox.height / 2));
+      const cFontForTop = Math.max(6, Number(cfg.comp_font_size) || 10);
+      const cGapForTop = Math.max(0, Number(cfg.comp_gap) ?? 6.0);
       let maxAboveH = 0;
       for (const conds of Object.values(row.cond_above)) {
-        const h = conds.reduce((s, c) => s + c.bbox.height, 0) + Math.max(0, conds.length - 1) * 3 + gapAbove + 3;
+        let h = conds.reduce((s, c) => s + c.bbox.height, 0) + Math.max(0, conds.length - 1) * 3 + gapAbove + 3;
+        if (cfg.add_comp_labels && cfg.comp_number_above_arrow && conds.some(c => c.kind === "fragment")) {
+          h += cFontForTop * 1.2 + Math.min(cGapForTop, 6.0);
+        }
         maxAboveH = Math.max(maxAboveH, h);
       }
       const rowTopClearance = Math.max(maxMainHalfH, maxAboveH);
@@ -2076,6 +2270,127 @@
         }
       }
 
+      // 7. 化合物编号处理：支持主干分子 + 可选的箭头上方试剂结构式（纠错、补齐、顺延、去重、统一水平基线）
+      const cFont = Math.max(6, Number(cfg.comp_font_size) || 10);
+      const cGap = Math.max(0, Number(cfg.comp_gap) ?? 6.0);
+      const rowUniformCompTop = rowBottom + cGap;
+
+      function upsertCompLabelForFrag(fragObj, targetCx, targetTop, sTxt) {
+        const existing = row.comp_labels[fragObj.obj_id] || [];
+        const estW = Math.max(12, sTxt.length * cFont * 0.60);
+        const estH = cFont * 1.2;
+        const cTop = targetTop;
+        const cBottom = cTop + estH;
+        const cLeft = targetCx - estW / 2.0;
+        const cRight = targetCx + estW / 2.0;
+        const pY = cTop + cFont * 0.85;
+
+        if (existing.length > 0) {
+          const keepObj = existing[0];
+          setExistingTextContent(keepObj.element, sTxt, cFont, cfg.comp_bold);
+          keepObj.text = sTxt;
+          keepObj.element.setAttribute("p", `${targetCx.toFixed(2)} ${pY.toFixed(2)}`);
+          keepObj.element.setAttribute("BoundingBox", `${cLeft.toFixed(2)} ${cTop.toFixed(2)} ${cRight.toFixed(2)} ${cBottom.toFixed(2)}`);
+          keepObj.element.setAttribute("CaptionJustification", "Center");
+          keepObj.element.setAttribute("Justification", "Center");
+          keepObj.bbox = E.makeBBox(cLeft, cTop, cRight, cBottom);
+
+          for (let k = 1; k < existing.length; k++) {
+            const dup = existing[k];
+            if (dup.element && dup.element.parentNode) dup.element.parentNode.removeChild(dup.element);
+            const idx = objects.indexOf(dup);
+            if (idx !== -1) objects.splice(idx, 1);
+          }
+          row.comp_labels[fragObj.obj_id] = [keepObj];
+        } else if (doc && page) {
+          const newId = String(++nextId);
+          const tEl = doc.createElement("t");
+          tEl.setAttribute("id", newId);
+          tEl.setAttribute("p", `${targetCx.toFixed(2)} ${pY.toFixed(2)}`);
+          tEl.setAttribute("BoundingBox", `${cLeft.toFixed(2)} ${cTop.toFixed(2)} ${cRight.toFixed(2)} ${cBottom.toFixed(2)}`);
+          tEl.setAttribute("CaptionJustification", "Center");
+          tEl.setAttribute("Justification", "Center");
+          tEl.setAttribute("LineHeight", "auto");
+          const sEl = doc.createElement("s");
+          sEl.setAttribute("font", "3");
+          sEl.setAttribute("size", String(cFont));
+          sEl.setAttribute("color", "0");
+          if (cfg.comp_bold) sEl.setAttribute("face", "1");
+          sEl.textContent = sTxt;
+          tEl.appendChild(sEl);
+          page.appendChild(tEl);
+
+          const cObj = {
+            obj_id: newId,
+            kind: "text",
+            element: tEl,
+            bbox: E.makeBBox(cLeft, cTop, cRight, cBottom),
+            text: sTxt,
+            atoms: [],
+            bonds: [],
+            role: "comp_label",
+            row_index: row.row_index,
+            attached_to: fragObj.obj_id,
+            arrow_tail: null,
+            arrow_head: null,
+            arrow_dir: "right",
+            paired_graphic: null,
+          };
+          objects.push(cObj);
+          row.comp_labels[fragObj.obj_id] = [cObj];
+        }
+        movedCount++;
+        return cBottom;
+      }
+
+      if (cfg.add_comp_labels) {
+        // 7a. 主干分子下方统一编号
+        for (const mol of molsInRow) {
+          const sTxt = compTextByFrag[mol.obj_id];
+          if (!sTxt) continue;
+          const btm = upsertCompLabelForFrag(mol, mol.bbox.cx, rowUniformCompTop, sTxt);
+          rowBottom = Math.max(rowBottom, btm);
+        }
+        // 7b. 箭头上方结构式：可编可不编
+        for (const ma of row.mainline.filter(o => o.kind === "arrow")) {
+          const aboveStructs = (row.cond_above[ma.obj_id] || []).filter(c => c.kind === "fragment");
+          for (const stFrag of aboveStructs) {
+            if (cfg.comp_number_above_arrow && compTextByFrag[stFrag.obj_id]) {
+              const estH = cFont * 1.2;
+              const topAboveStruct = stFrag.bbox.top - Math.min(cGap, 6.0) - estH;
+              upsertCompLabelForFrag(stFrag, stFrag.bbox.cx, topAboveStruct, compTextByFrag[stFrag.obj_id]);
+            } else {
+              // 不给箭头上方结构式编号时，清理它身上残留的旧编号
+              const oldList = row.comp_labels[stFrag.obj_id] || [];
+              for (const old of oldList) {
+                if (old.element && old.element.parentNode) old.element.parentNode.removeChild(old.element);
+                const idx = objects.indexOf(old);
+                if (idx !== -1) objects.splice(idx, 1);
+                movedCount++;
+              }
+              row.comp_labels[stFrag.obj_id] = [];
+            }
+          }
+        }
+      } else {
+        // 未开启自动化合物编号时，仍将原图已有的分子编号居中对齐在同行同一水平线上
+        for (const mol of molsInRow) {
+          const existing = row.comp_labels[mol.obj_id] || [];
+          if (!existing.length) continue;
+          let curTop = rowUniformCompTop;
+          for (const lb of existing) {
+            const dx = mol.bbox.cx - lb.bbox.cx;
+            const dy = curTop - lb.bbox.top;
+            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+              E.updateObjectAfterTranslate(lb, dx, dy);
+              movedCount++;
+            }
+            curTop = lb.bbox.bottom + 2.5;
+            rowBottom = Math.max(rowBottom, lb.bbox.bottom);
+          }
+        }
+      }
+
       prevRowBottom = rowBottom;
     }
 
@@ -2120,12 +2435,12 @@
     const cfg = defaultConfig(cfgOverrides);
 
     const parsedBefore = E.parseCdxml(cdxmlText);
-    const { rows: rowsBefore } = classifyScheme(parsedBefore.objects, cfg.step_prefix);
+    const { rows: rowsBefore } = classifyScheme(parsedBefore.objects, cfg.step_prefix, cfg.comp_prefix, cfg.comp_suffix);
     const issuesBefore = inspectScheme(parsedBefore.objects, rowsBefore, cfg);
     const sceneBefore = serializeSceneForPreview(parsedBefore.objects, rowsBefore);
 
     const parsedAfter = E.parseCdxml(cdxmlText);
-    const { rows: rowsAfter, orphanStepLabels } = classifyScheme(parsedAfter.objects, cfg.step_prefix);
+    const { rows: rowsAfter, orphanStepLabels } = classifyScheme(parsedAfter.objects, cfg.step_prefix, cfg.comp_prefix, cfg.comp_suffix);
     const stats = alignScheme(parsedAfter.objects, rowsAfter, cfg, parsedAfter.doc, parsedAfter.page, orphanStepLabels);
     const issuesAfter = inspectScheme(parsedAfter.objects, rowsAfter, cfg);
     const sceneAfter = serializeSceneForPreview(parsedAfter.objects, rowsAfter);
@@ -2597,7 +2912,8 @@
       "item_gap", "arrow_min_length", "arrow_text_padding",
       "cond_gap_above", "cond_gap_below", "track_gap",
       "label_gap", "row_gap", "tolerance_pt",
-      "step_font_size", "step_gap"
+      "step_font_size", "step_gap",
+      "comp_font_size", "comp_gap"
     ];
 
     const PRESETS = {
@@ -2647,6 +2963,14 @@
         step_font_size: Number(document.getElementById("num_step_font_size").value) || 10,
         step_gap: Number(document.getElementById("num_step_gap").value),
         step_bold: document.getElementById("cfg_step_bold").checked,
+        add_comp_labels: document.getElementById("cfg_add_comp_labels").checked,
+        comp_number_above_arrow: document.getElementById("cfg_comp_number_above_arrow").checked,
+        comp_prefix: document.getElementById("cfg_comp_prefix").value,
+        comp_suffix: document.getElementById("cfg_comp_suffix").value,
+        comp_start: Number(document.getElementById("cfg_comp_start").value) || 1,
+        comp_font_size: Number(document.getElementById("num_comp_font_size").value) || 10,
+        comp_gap: Number(document.getElementById("num_comp_gap").value),
+        comp_bold: document.getElementById("cfg_comp_bold").checked,
       };
     }
 
@@ -2945,9 +3269,10 @@
         } else if (o.kind === "text") {
           const lines = (o.text || "").split(/\r?\n/);
           const isStep = o.role === "step_label";
-          const isBold = isStep ? cfg.step_bold : (o.role === "label_below");
-          const fontSize = isStep ? cfg.step_font_size : (o.role === "cond_above" || o.role === "cond_below" ? 9.2 : 9.8);
-          const fill = isStep ? "#1d4ed8" : "#0f172a";
+          const isComp = o.role === "comp_label";
+          const isBold = isStep ? cfg.step_bold : (isComp ? cfg.comp_bold : (o.role === "label_below"));
+          const fontSize = isStep ? cfg.step_font_size : (isComp ? cfg.comp_font_size : (o.role === "cond_above" || o.role === "cond_below" ? 9.2 : 9.8));
+          const fill = isStep ? "#1d4ed8" : (isComp ? "#047857" : "#0f172a");
           const lh = fontSize * 1.25;
           const startY = o.bbox.cy - ((lines.length - 1) * lh) / 2 + fontSize * 0.34;
           lines.forEach((line, i) => {
@@ -3025,12 +3350,17 @@
       });
     });
 
-    // Step 自动编号开关与输入框
+    // Step & Compound 自动编号开关与输入框
     document.getElementById("cfg_add_step_labels").addEventListener("change", e => {
       document.getElementById("stepSubControls").classList.toggle("disabled", !e.target.checked);
       scheduleAnalyze();
     });
+    document.getElementById("cfg_add_comp_labels").addEventListener("change", e => {
+      document.getElementById("compSubControls").classList.toggle("disabled", !e.target.checked);
+      scheduleAnalyze();
+    });
     ["cfg_step_prefix", "cfg_step_start", "cfg_step_bold",
+     "cfg_comp_number_above_arrow", "cfg_comp_prefix", "cfg_comp_suffix", "cfg_comp_start", "cfg_comp_bold",
      "cfg_unify_arrow_length", "cfg_align_rows_left", "cfg_unify_row_label_y", "cfg_center_text_justification"]
       .forEach(id => document.getElementById(id).addEventListener("input", scheduleAnalyze));
 
