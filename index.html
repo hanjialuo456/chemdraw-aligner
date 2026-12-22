@@ -249,7 +249,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.10 · 构建于 2026-12-22 11:45:58</span>
+          <span class="version-pill" id="buildInfo">v1.11 · 构建于 2026-12-22 12:06:08</span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -1586,8 +1586,8 @@
       if (tArrows.length) {
         const minTaY = Math.min(...tArrows.map(ta => ta.bbox.cy));
         const maxTaY = Math.max(...tArrows.map(ta => ta.bbox.cy));
-        if ((minTaY - 22.0) <= txt.bbox.cy && txt.bbox.cy <= (maxTaY + 22.0)) {
-          // 支持同一分子下方并排多个投料量（如左 1.05 g、右 500 mg）
+        // 真正与追踪箭头同行并排的投料量（偏差 <= 14pt）归为 track_mass；明显在追踪轨下方的状态备注（如 on hold、QYRF467）归为 label_below
+        if ((minTaY - 14.0) <= txt.bbox.cy && txt.bbox.cy <= (maxTaY + 14.0)) {
           txt.role = "track_mass";
           (row.track_masses[bestMol.obj_id] ||= []).push(txt);
           continue;
@@ -1659,20 +1659,29 @@
         }
       }
 
-      // 同时检查未归属文本（unattached）中是否有写在箭头上方结构式正上方的已有化合物编号
+      // 同时检查未归属文本（unattached）中是否有写在箭头上方结构式正上方的：
+      //   - 化合物编号 -> 归入 comp_labels[stFrag.obj_id]
+      //   - 误放在结构式正上方的文字反应条件（如 Et3N, DCM, 0 °C）-> 按规则自动移到箭头下方 cond_below
       for (const ma of row.mainline.filter(o => o.kind === "arrow")) {
         const structs = (row.cond_above[ma.obj_id] || []).filter(c => c.kind === "fragment");
         for (const stFrag of structs) {
           for (let ui = unattached.length - 1; ui >= 0; ui--) {
             const ut = unattached[ui];
             if (ut.kind !== "text") continue;
-            if (!isCompoundLabelText(ut.text, cfgCompPrefix, cfgCompSuffix)) continue;
-            if (Math.abs(ut.bbox.cx - stFrag.bbox.cx) <= Math.max(30, stFrag.bbox.width * 0.8) &&
-                ut.bbox.bottom <= stFrag.bbox.top + 8 && (stFrag.bbox.top - ut.bbox.bottom) <= 28) {
+            const nearStructX = Math.abs(ut.bbox.cx - stFrag.bbox.cx) <= Math.max(36, stFrag.bbox.width * 0.9, ma.bbox.width * 0.6);
+            const aboveStructY = ut.bbox.bottom <= stFrag.bbox.top + 8 && (stFrag.bbox.top - ut.bbox.bottom) <= 28;
+            if (!nearStructX || !aboveStructY) continue;
+            if (isCompoundLabelText(ut.text, cfgCompPrefix, cfgCompSuffix)) {
               ut.role = "comp_label";
               ut.row_index = row.row_index;
               ut.attached_to = stFrag.obj_id;
               (row.comp_labels[stFrag.obj_id] ||= []).push(ut);
+              unattached.splice(ui, 1);
+            } else {
+              ut.role = "cond_below";
+              ut.row_index = row.row_index;
+              ut.attached_to = ma.obj_id;
+              (row.cond_below[ma.obj_id] ||= []).push(ut);
               unattached.splice(ui, 1);
             }
           }
