@@ -63,6 +63,20 @@
       color: #e0e7ff;
       padding: 2px 8px; border-radius: 999px;
     }
+    .stats-pill {
+      font-size: 11px; font-weight: 600;
+      background: rgba(15, 23, 42, 0.28);
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      color: #f8fafc;
+      padding: 2px 9px; border-radius: 999px;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .online-dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: #34d399;
+      box-shadow: 0 0 6px #34d399;
+      display: inline-block;
+    }
     .brand p { margin: 2px 0 0; font-size: 12px; opacity: 0.88; }
     .top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .btn {
@@ -387,7 +401,12 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.19 · 构建于 2026-12-22 20:58:34</span>
+          <span class="version-pill" id="buildInfo">v1.20 · 构建于 2026-12-23 08:16:04</span>
+          <span class="stats-pill" id="statsPill" title="仅统计使用次数与在线心跳，绝不上传任何化学文件">
+            <span>📊 累计使用 <b id="statUses">0</b> 次</span>
+            <span style="opacity:0.45;">|</span>
+            <span><i class="online-dot"></i> 当前在线 <b id="statOnline">1</b> 人</span>
+          </span>
         </h1>
         <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
       </div>
@@ -3349,6 +3368,76 @@
 
 </script>
   <script>
+    // ==================== 使用次数 & 当前在线人数统计 ====================
+    // 若部署了 stats_worker.js 到 Cloudflare Workers，将地址填到此处即可切换为全网实时统计（留空则自动使用本地统计）
+    const STATS_API_URL = "";
+    const SESSION_ID = (typeof crypto !== "undefined" && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : ("s_" + Math.random().toString(36).slice(2) + Date.now());
+    const LOCAL_USES_KEY = "chemdraw_aligner_total_uses_v1";
+    const LOCAL_TABS_KEY = "chemdraw_aligner_tabs_v1";
+
+    function updateStatsUI(uses, online) {
+      const uEl = document.getElementById("statUses");
+      const oEl = document.getElementById("statOnline");
+      if (uEl && uses != null) uEl.textContent = String(uses);
+      if (oEl && online != null) oEl.textContent = String(Math.max(1, Number(online) || 1));
+    }
+
+    function localHeartbeat(addUse = 0) {
+      let uses = Number(localStorage.getItem(LOCAL_USES_KEY) || "0");
+      if (addUse > 0) {
+        uses += addUse;
+        localStorage.setItem(LOCAL_USES_KEY, String(uses));
+      }
+      const now = Date.now();
+      let tabs = {};
+      try { tabs = JSON.parse(localStorage.getItem(LOCAL_TABS_KEY) || "{}"); } catch (_) {}
+      tabs[SESSION_ID] = now;
+      for (const k of Object.keys(tabs)) {
+        if (now - tabs[k] > 35000) delete tabs[k];
+      }
+      localStorage.setItem(LOCAL_TABS_KEY, JSON.stringify(tabs));
+      updateStatsUI(uses, Object.keys(tabs).length);
+    }
+
+    async function cloudStatsCall(action) {
+      if (!STATS_API_URL) {
+        localHeartbeat(action === "use" ? 1 : 0);
+        return;
+      }
+      try {
+        const res = await fetch(`${STATS_API_URL.replace(/\/$/, "")}/${action}?sid=${encodeURIComponent(SESSION_ID)}`, {
+          method: "POST",
+          mode: "cors",
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        updateStatsUI(data.uses, data.online);
+      } catch (_) {
+        localHeartbeat(action === "use" ? 1 : 0);
+      }
+    }
+
+    function recordUsage() {
+      cloudStatsCall("use");
+    }
+
+    // 初始化心跳（每 20 秒续期在线状态，关闭标签页时清理）
+    cloudStatsCall("ping");
+    setInterval(() => cloudStatsCall("ping"), 20000);
+    window.addEventListener("beforeunload", () => {
+      if (STATS_API_URL && navigator.sendBeacon) {
+        navigator.sendBeacon(`${STATS_API_URL.replace(/\/$/, "")}/leave?sid=${encodeURIComponent(SESSION_ID)}`);
+      } else {
+        try {
+          const tabs = JSON.parse(localStorage.getItem(LOCAL_TABS_KEY) || "{}");
+          delete tabs[SESSION_ID];
+          localStorage.setItem(LOCAL_TABS_KEY, JSON.stringify(tabs));
+        } catch (_) {}
+      }
+    });
+
     const state = {
       filename: "",
       sourceCdxml: "",
@@ -3502,6 +3591,7 @@
           if (report.items.length > 0) {
             const firstOk = report.items.find(it => it.status === "ok");
             if (firstOk) selectPptxItem(firstOk.item_id);
+            recordUsage();
             showToast(`PPT 扫描完成：共 ${report.total_slides} 页，提取 ${report.total_schemes} 条路线，发现 ${report.total_issues_before} 处偏差！`);
           } else {
             showToast("未在 PPT 中检测到可编辑的 ChemDraw 嵌入对象（纯截图无法提取结构）。");
@@ -3527,6 +3617,7 @@
         state.sourceCdxml = cdxmlText;
         updateFilePill(outName, tag);
         reAnalyze();
+        recordUsage();
         showToast("文件已在本地完成检查与自动对齐！");
       } catch (err) {
         showToast("处理失败：" + (err.message || err));
