@@ -395,7 +395,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.21 · 构建于 2026-12-23 08:22:10</span>
+          <span class="version-pill" id="buildInfo">v1.22 · 构建于 2026-12-23 11:52:26</span>
           <span class="stats-pill" id="statsPill" title="仅记录使用次数，绝不上传任何化学文件">
             <span>📊 累计使用 <b id="statUses">0</b> 次</span>
           </span>
@@ -1245,6 +1245,7 @@
     const stack = [root];
     const decoderUtf8 = new TextDecoder("utf-8", { fatal: false });
     const fixedToPt = v => v / 65536.0;
+    let hasCustomColors = false;
 
     while (pos + 2 <= nLen) {
       const tag = dv.getUint16(pos, true);
@@ -1288,7 +1289,32 @@
       const cur = stack[stack.length - 1];
       if (!cur) continue;
 
-      if (tag === 0x0200 && propLen >= 8) {
+      if (tag === 0x0300 && propLen >= 2) {
+        // 解析完整 CDX ColorTable (uint16 count + count * (uint16 r, uint16 g, uint16 b))
+        const cnt = dv.getUint16(pOff, true);
+        if (cnt > 0 && 2 + cnt * 6 <= propLen) {
+          const ct = root.getElementsByTagName("colortable")[0];
+          if (ct) {
+            while (ct.firstChild) ct.removeChild(ct.firstChild);
+            for (let ci = 0; ci < cnt; ci++) {
+              const cOff = pOff + 2 + ci * 6;
+              const r = (dv.getUint16(cOff, true) / 65535.0).toFixed(4);
+              const g = (dv.getUint16(cOff + 2, true) / 65535.0).toFixed(4);
+              const b = (dv.getUint16(cOff + 4, true) / 65535.0).toFixed(4);
+              const cEl = doc.createElement("color");
+              cEl.setAttribute("r", r);
+              cEl.setAttribute("g", g);
+              cEl.setAttribute("b", b);
+              ct.appendChild(cEl);
+            }
+            hasCustomColors = true;
+          }
+        }
+      } else if (tag === 0x0301 && propLen >= 2) {
+        // 前景色索引 (ForegroundColor)，无损保留紫色/蓝色/红色分子、箭头与文字！
+        const cIdx = dv.getUint16(pOff, true);
+        cur.setAttribute("color", String(cIdx));
+      } else if (tag === 0x0200 && propLen >= 8) {
         const yr = dv.getInt32(pOff, true), xr = dv.getInt32(pOff + 4, true);
         cur.setAttribute("p", `${fmt2(fixedToPt(xr))} ${fmt2(fixedToPt(yr))}`);
       } else if (tag === 0x0204 && propLen >= 16) {
@@ -1347,6 +1373,7 @@
               sEl.setAttribute("font", "3");
               sEl.setAttribute("size", String(r.size > 0 ? r.size : 10));
               if (r.face) sEl.setAttribute("face", String(r.face));
+              if (hasCustomColors && r.color > 0) sEl.setAttribute("color", String(r.color));
               sEl.textContent = seg;
               cur.appendChild(sEl);
             }
@@ -1654,11 +1681,12 @@
         step_labels: {},
         comp_labels: {},
         labels_below: {},
-        track_arrows: {},
+        track_layers: [], // 多层平行追踪轨：每层 { origCy, arrows: {mainArrId: ta}, yields: {taId: []}, masses: {molId: []} }
+        track_arrows: {}, // 兼容视图（汇总所有层）
         track_yields: {},
         track_masses: {},
         get has_track() {
-          return Object.keys(this.track_arrows).length > 0 || Object.keys(this.track_masses).length > 0;
+          return this.track_layers.length > 0;
         },
       };
       for (const m of grp) {
@@ -1817,19 +1845,51 @@
       const row = rows[i];
       row.mainline.sort((a, b) => a.bbox.left - b.bbox.left);
       const mainArrows = row.mainline.filter(o => o.kind === "arrow");
-      const tArrows = [...rowTrackArrowsRaw[i]].sort((a, b) => a.bbox.cx - b.bbox.cx);
-      const usedMain = new Set();
-      for (const ta of tArrows) {
-        const cands = mainArrows.filter(ma => !usedMain.has(ma.obj_id));
-        if (!cands.length) break;
-        let bestMa = cands[0], bestDx = Math.abs(ta.bbox.cx - cands[0].bbox.cx);
-        for (const ma of cands) {
-          const dx = Math.abs(ta.bbox.cx - ma.bbox.cx);
-          if (dx < bestDx) { bestDx = dx; bestMa = ma; }
+
+      // 将本行下方所有追踪箭头按 Y 聚合成多层平行追踪轨（如第 1 层小试 + 第 2 层放大）
+      const tArrowsByY = [...rowTrackArrowsRaw[i]].sort((a, b) => a.bbox.cy - b.bbox.cy);
+      const rawLayers = [];
+      for (const ta of tArrowsByY) {
+        let placed = false;
+        for (const ly of rawLayers) {
+          const lyCy = ly.reduce((s, x) => s + x.bbox.cy, 0) / ly.length;
+          if (Math.abs(ta.bbox.cy - lyCy) <= 12.0) {
+            ly.push(ta);
+            placed = true;
+            break;
+          }
         }
-        usedMain.add(bestMa.obj_id);
-        ta.attached_to = bestMa.obj_id;
-        row.track_arrows[bestMa.obj_id] = ta;
+        if (!placed) rawLayers.push([ta]);
+      }
+
+      rawLayers.sort((a, b) =>
+        (a.reduce((s, x) => s + x.bbox.cy, 0) / a.length) -
+        (b.reduce((s, x) => s + x.bbox.cy, 0) / b.length)
+      );
+
+      for (const lyArrows of rawLayers) {
+        const layerObj = {
+          origCy: lyArrows.reduce((s, x) => s + x.bbox.cy, 0) / lyArrows.length,
+          arrows: {},
+          yields: {},
+          masses: {},
+        };
+        const sortedX = [...lyArrows].sort((a, b) => a.bbox.cx - b.bbox.cx);
+        const usedMain = new Set();
+        for (const ta of sortedX) {
+          const cands = mainArrows.filter(ma => !usedMain.has(ma.obj_id));
+          if (!cands.length) break;
+          let bestMa = cands[0], bestDx = Math.abs(ta.bbox.cx - cands[0].bbox.cx);
+          for (const ma of cands) {
+            const dx = Math.abs(ta.bbox.cx - ma.bbox.cx);
+            if (dx < bestDx) { bestDx = dx; bestMa = ma; }
+          }
+          usedMain.add(bestMa.obj_id);
+          ta.attached_to = bestMa.obj_id;
+          layerObj.arrows[bestMa.obj_id] = ta;
+          if (!row.track_arrows[bestMa.obj_id]) row.track_arrows[bestMa.obj_id] = ta;
+        }
+        row.track_layers.push(layerObj);
       }
     }
 
@@ -1867,10 +1927,12 @@
 
     const unattached = [...others];
     const allMainArrows = [];
-    const allTrackArrows = [];
+    const allTrackArrows = []; // [rIdx, layerObj, ta]
     for (const r of rows) {
       for (const o of r.mainline) if (o.kind === "arrow") allMainArrows.push([r.row_index, o]);
-      for (const ta of Object.values(r.track_arrows)) allTrackArrows.push([r.row_index, ta]);
+      for (const ly of r.track_layers) {
+        for (const ta of Object.values(ly.arrows)) allTrackArrows.push([r.row_index, ly, ta]);
+      }
     }
 
     const remainingTexts = [];
@@ -1880,9 +1942,10 @@
         if ((ma.bbox.left - 34.0) <= txt.bbox.cx && txt.bbox.cx <= (ma.bbox.right + 34.0)) {
           const dy = Math.abs(txt.bbox.cy - ma.bbox.cy);
           const dx = Math.abs(txt.bbox.cx - ma.bbox.cx);
-          // 放宽垂直捕捉到 46pt（防止画得偏低的条件如 LDA,CO2 漏网），但排除贴近追踪轨箭头的文字
-          const ta = rows[rIdx].track_arrows[ma.obj_id];
-          const nearTrack = ta && Math.abs(txt.bbox.cy - ta.bbox.cy) <= 12.0 && Math.abs(txt.bbox.cy - ta.bbox.cy) < dy;
+          const nearTrack = rows[rIdx].track_layers.some(ly => {
+            const ta = ly.arrows[ma.obj_id];
+            return ta && Math.abs(txt.bbox.cy - ta.bbox.cy) <= 12.0 && Math.abs(txt.bbox.cy - ta.bbox.cy) < dy;
+          });
           if (!nearTrack && dy <= 46.0) {
             const score = dy + dx * 0.35;
             if (!bestTarget || score < bestTarget.score) {
@@ -1891,14 +1954,14 @@
           }
         }
       }
-      for (const [rIdx, ta] of allTrackArrows) {
+      for (const [rIdx, ly, ta] of allTrackArrows) {
         if ((ta.bbox.left - 18.0) <= txt.bbox.cx && txt.bbox.cx <= (ta.bbox.right + 18.0)) {
           const dy = ta.bbox.cy - txt.bbox.cy;
           const dx = Math.abs(txt.bbox.cx - ta.bbox.cx);
-          if (dy >= 2.0 && dy <= 28.0) {
+          if (dy >= 2.0 && dy <= 22.0) {
             const score = dy + dx * 0.3;
             if (!bestTarget || score < bestTarget.score) {
-              bestTarget = { kind: "track", rIdx, arr: ta, score };
+              bestTarget = { kind: "track", rIdx, layer: ly, arr: ta, score };
             }
           }
         }
@@ -1918,6 +1981,7 @@
           }
         } else {
           txt.role = "track_yield";
+          (bestTarget.layer.yields[bestTarget.arr.obj_id] ||= []).push(txt);
           (row.track_yields[bestTarget.arr.obj_id] ||= []).push(txt);
         }
       } else {
@@ -1947,15 +2011,18 @@
       txt.row_index = ownerI;
       txt.attached_to = bestMol.obj_id;
 
-      const tArrows = Object.values(row.track_arrows);
-      if (tArrows.length) {
-        const minTaY = Math.min(...tArrows.map(ta => ta.bbox.cy));
-        const maxTaY = Math.max(...tArrows.map(ta => ta.bbox.cy));
-        // 真正与追踪箭头同行并排的投料量（偏差 <= 14pt）归为 track_mass；
-        // 但若明显是化合物代号/备注（如 QYRF467、on hold，不含克/毫克/crude）且比追踪箭头偏低，则归为 label_below 排在正下方
-        const looksLikeMass = /(?:\d+\s*(?:mg|g|kg|ug|ml|l|mmol|mol)|crude)/i.test(txt.text || "");
-        if ((minTaY - 14.0) <= txt.bbox.cy && txt.bbox.cy <= (maxTaY + 14.0) && (looksLikeMass || txt.bbox.cy <= maxTaY + 6.0)) {
+      if (row.track_layers.length) {
+        // 找到垂直距离最近的追踪层（支持 1 层、2 层小试/放大、3 层平行追踪轨！）
+        let bestLayer = row.track_layers[0];
+        let bestDy = Math.abs(txt.bbox.cy - bestLayer.origCy);
+        for (const ly of row.track_layers) {
+          const d = Math.abs(txt.bbox.cy - ly.origCy);
+          if (d < bestDy) { bestDy = d; bestLayer = ly; }
+        }
+        const looksLikeMass = /(?:\d+\s*(?:mg|g|kg|ug|ml|l|mmol|mol)|crude|lcms|progress|ok)/i.test(txt.text || "");
+        if (bestDy <= 12.0 && (looksLikeMass || bestDy <= 7.0)) {
           txt.role = "track_mass";
+          (bestLayer.masses[bestMol.obj_id] ||= []).push(txt);
           (row.track_masses[bestMol.obj_id] ||= []).push(txt);
           continue;
         }
@@ -2163,51 +2230,54 @@
       }
 
       if (row.has_track) {
-        const allMasses = Object.values(row.track_masses).flat();
-        const trackItems = [...Object.values(row.track_arrows), ...allMasses];
-        if (trackItems.length >= 2) {
-          const tCys = trackItems.map(x => x.bbox.cy);
-          const tSpread = Math.max(...tCys) - Math.min(...tCys);
-          if (tSpread > tol) {
-            issues.push({
-              severity: tSpread > 6 ? "error" : "warn",
-              category: "投料/产率追踪行高低错位",
-              message: `第 ${rNum} 行下方的投料量/产率追踪行不在同一水平线上，高低差 ${tSpread.toFixed(1)} pt。`,
-              object_ids: trackItems.map(x => x.obj_id),
-              deviation_pt: round2(tSpread),
-            });
-          }
-        }
         const molMap = Object.fromEntries(row.mainline.filter(o => o.kind === "fragment").map(o => [o.obj_id, o]));
         const arrMap = Object.fromEntries(row.mainline.filter(o => o.kind === "arrow").map(o => [o.obj_id, o]));
-        const colOffIds = [];
-        let maxColDx = 0;
-        for (const [mid, mlist] of Object.entries(row.track_masses)) {
-          if (molMap[mid] && mlist.length) {
-            const groupCx = (Math.min(...mlist.map(x => x.bbox.left)) + Math.max(...mlist.map(x => x.bbox.right))) / 2;
-            const dx = Math.abs(groupCx - molMap[mid].bbox.cx);
-            if (dx > tol * 2) {
-              mlist.forEach(x => colOffIds.push(x.obj_id));
-              maxColDx = Math.max(maxColDx, dx);
+        for (let lIdx = 0; lIdx < row.track_layers.length; lIdx++) {
+          const ly = row.track_layers[lIdx];
+          const allMasses = Object.values(ly.masses).flat();
+          const trackItems = [...Object.values(ly.arrows), ...allMasses];
+          if (trackItems.length >= 2) {
+            const tCys = trackItems.map(x => x.bbox.cy);
+            const tSpread = Math.max(...tCys) - Math.min(...tCys);
+            if (tSpread > tol) {
+              issues.push({
+                severity: tSpread > 6 ? "error" : "warn",
+                category: "投料/产率追踪行高低错位",
+                message: `第 ${rNum} 行下方第 ${lIdx + 1} 层投料/产率追踪行不在同一水平线上，高低差 ${tSpread.toFixed(1)} pt。`,
+                object_ids: trackItems.map(x => x.obj_id),
+                deviation_pt: round2(tSpread),
+              });
             }
           }
-        }
-        for (const [aid, tarr] of Object.entries(row.track_arrows)) {
-          if (arrMap[aid]) {
-            const ma = arrMap[aid];
-            const insideMain = (tarr.bbox.left >= ma.bbox.left - tol) && (tarr.bbox.right <= ma.bbox.right + tol);
-            const dx = Math.abs(tarr.bbox.cx - ma.bbox.cx);
-            if (!insideMain && dx > tol * 2) { colOffIds.push(tarr.obj_id); maxColDx = Math.max(maxColDx, dx); }
+          const colOffIds = [];
+          let maxColDx = 0;
+          for (const [mid, mlist] of Object.entries(ly.masses)) {
+            if (molMap[mid] && mlist.length) {
+              const groupCx = (Math.min(...mlist.map(x => x.bbox.left)) + Math.max(...mlist.map(x => x.bbox.right))) / 2;
+              const dx = Math.abs(groupCx - molMap[mid].bbox.cx);
+              if (dx > tol * 2) {
+                mlist.forEach(x => colOffIds.push(x.obj_id));
+                maxColDx = Math.max(maxColDx, dx);
+              }
+            }
           }
-        }
-        if (colOffIds.length) {
-          issues.push({
-            severity: "warn",
-            category: "追踪行与主路线列错位",
-            message: `第 ${rNum} 行下方追踪轨有 ${colOffIds.length} 处未与正上方分子/箭头中心对齐，最大水平偏差 ${maxColDx.toFixed(1)} pt。`,
-            object_ids: colOffIds,
-            deviation_pt: round2(maxColDx),
-          });
+          for (const [aid, tarr] of Object.entries(ly.arrows)) {
+            if (arrMap[aid]) {
+              const ma = arrMap[aid];
+              const insideMain = (tarr.bbox.left >= ma.bbox.left - tol) && (tarr.bbox.right <= ma.bbox.right + tol);
+              const dx = Math.abs(tarr.bbox.cx - ma.bbox.cx);
+              if (!insideMain && dx > tol * 2) { colOffIds.push(tarr.obj_id); maxColDx = Math.max(maxColDx, dx); }
+            }
+          }
+          if (colOffIds.length) {
+            issues.push({
+              severity: "warn",
+              category: "追踪行与主路线列错位",
+              message: `第 ${rNum} 行下方第 ${lIdx + 1} 层追踪轨有 ${colOffIds.length} 处未与正上方分子/箭头中心对齐，最大水平偏差 ${maxColDx.toFixed(1)} pt。`,
+              object_ids: colOffIds,
+              deviation_pt: round2(maxColDx),
+            });
+          }
         }
       }
 
@@ -2741,95 +2811,118 @@
             rowBottom = Math.max(rowBottom, lb.bbox.bottom);
           }
         }
+        // 未开启自动化合物编号时，也把箭头上方结构式自带的原有编号（如 B6）居中保持在结构式正上方/下方，不掉进箭头下方条件
+        for (const ma of row.mainline.filter(o => o.kind === "arrow")) {
+          const aboveStructs = (row.cond_above[ma.obj_id] || []).filter(c => c.kind === "fragment");
+          for (const stFrag of aboveStructs) {
+            const existing = row.comp_labels[stFrag.obj_id] || [];
+            if (!existing.length) continue;
+            let curBtm = stFrag.bbox.top - 4.0;
+            for (let i = existing.length - 1; i >= 0; i--) {
+              const lb = existing[i];
+              const dx = stFrag.bbox.cx - lb.bbox.cx;
+              const dy = curBtm - lb.bbox.bottom;
+              if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+                E.updateObjectAfterTranslate(lb, dx, dy);
+                movedCount++;
+              }
+              curBtm = lb.bbox.top - 2.5;
+            }
+          }
+        }
       }
 
-      // 6. 再排布本行下方的投料量/产率追踪轨（自动在分子编号下方留白，绝不重叠）
+      // 6. 逐层排布本行下方的多批次平行追踪轨（第 1 层小试、第 2 层放大...各自严丝合缝在同一水平线上）
       if (row.has_track) {
-        let maxYieldH = 0;
-        for (const ylist of Object.values(row.track_yields)) {
-          const yh = ylist.reduce((s, y) => s + y.bbox.height, 0) + gapAbove + 3.0;
-          maxYieldH = Math.max(maxYieldH, yh);
-        }
-        const trackCy = rowBottom + Math.max(cfg.track_gap, maxYieldH + 6.0);
+        for (let lIdx = 0; lIdx < row.track_layers.length; lIdx++) {
+          const ly = row.track_layers[lIdx];
+          let maxYieldH = 0;
+          for (const ylist of Object.values(ly.yields)) {
+            const yh = ylist.reduce((s, y) => s + y.bbox.height, 0) + gapAbove + 3.0;
+            maxYieldH = Math.max(maxYieldH, yh);
+          }
+          const layerGap = lIdx === 0 ? cfg.track_gap : 16.0;
+          const trackCy = rowBottom + Math.max(layerGap, maxYieldH + 6.0);
 
-        const massSpanByMol = {};
-        for (const mol of molsInRow) {
-          const mlist = row.track_masses[mol.obj_id];
-          if (!mlist || !mlist.length) continue;
-          mlist.sort((a, b) => a.bbox.left - b.bbox.left);
-          const sideGap = mlist.length > 1 ? 8.0 : 0.0;
-          const totalW = mlist.reduce((s, m) => s + m.bbox.width, 0) + Math.max(0, mlist.length - 1) * sideGap;
-          let curLeft = mol.bbox.cx - totalW / 2.0;
-          const spanLeft = curLeft;
-          for (const mtxt of mlist) {
-            const dx = curLeft - mtxt.bbox.left;
-            const dy = trackCy - mtxt.bbox.cy;
-            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-              E.updateObjectAfterTranslate(mtxt, dx, dy);
+          const massSpanByMol = {};
+          for (const mol of molsInRow) {
+            const mlist = ly.masses[mol.obj_id];
+            if (!mlist || !mlist.length) continue;
+            mlist.sort((a, b) => a.bbox.left - b.bbox.left);
+            const sideGap = mlist.length > 1 ? 8.0 : 0.0;
+            const totalW = mlist.reduce((s, m) => s + m.bbox.width, 0) + Math.max(0, mlist.length - 1) * sideGap;
+            let curLeft = mol.bbox.cx - totalW / 2.0;
+            const spanLeft = curLeft;
+            for (const mtxt of mlist) {
+              const dx = curLeft - mtxt.bbox.left;
+              const dy = trackCy - mtxt.bbox.cy;
+              if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+                E.updateObjectAfterTranslate(mtxt, dx, dy);
+                movedCount++;
+              }
+              if (cfg.center_text_justification) E.setTextCenterJustification(mtxt.element, mtxt.bbox);
+              curLeft += mtxt.bbox.width + sideGap;
+              rowBottom = Math.max(rowBottom, mtxt.bbox.bottom);
+            }
+            massSpanByMol[mol.obj_id] = { left: spanLeft, right: curLeft - sideGap };
+          }
+
+          for (let mi = 0; mi < row.mainline.length; mi++) {
+            const mainArr = row.mainline[mi];
+            if (mainArr.kind !== "arrow") continue;
+            const ta = ly.arrows[mainArr.obj_id];
+            if (!ta) continue;
+
+            const inset = Math.min(3.0, mainArr.bbox.width * 0.05);
+            let taLeft = mainArr.bbox.left + inset;
+            let taRight = mainArr.bbox.right - inset;
+
+            for (let li = mi - 1; li >= 0; li--) {
+              if (row.mainline[li].kind === "fragment") {
+                const sp = massSpanByMol[row.mainline[li].obj_id];
+                if (sp) taLeft = Math.max(taLeft, sp.right + 6.0);
+                break;
+              }
+            }
+            for (let ri = mi + 1; ri < row.mainline.length; ri++) {
+              if (row.mainline[ri].kind === "fragment") {
+                const sp = massSpanByMol[row.mainline[ri].obj_id];
+                if (sp) taRight = Math.min(taRight, sp.left - 6.0);
+                break;
+              }
+            }
+            if (taRight - taLeft < 14.0) {
+              const mid = (taLeft + taRight) / 2.0;
+              taLeft = mid - 7.0;
+              taRight = mid + 7.0;
+            } else {
+              const maxHalf = Math.min(mainArr.bbox.cx - taLeft, taRight - mainArr.bbox.cx);
+              if (maxHalf >= 12.0) {
+                taLeft = mainArr.bbox.cx - maxHalf;
+                taRight = mainArr.bbox.cx + maxHalf;
+              }
+            }
+
+            const oldBb = ta.bbox;
+            E.setHorizontalArrowGeometry(ta, taLeft, taRight, trackCy);
+            if (Math.abs(oldBb.left - ta.bbox.left) > 0.2 || Math.abs(oldBb.cy - ta.bbox.cy) > 0.2 || Math.abs(oldBb.width - ta.bbox.width) > 0.2) {
               movedCount++;
             }
-            if (cfg.center_text_justification) E.setTextCenterJustification(mtxt.element, mtxt.bbox);
-            curLeft += mtxt.bbox.width + sideGap;
-            rowBottom = Math.max(rowBottom, mtxt.bbox.bottom);
-          }
-          massSpanByMol[mol.obj_id] = { left: spanLeft, right: curLeft - sideGap };
-        }
+            rowBottom = Math.max(rowBottom, ta.bbox.bottom);
 
-        for (let mi = 0; mi < row.mainline.length; mi++) {
-          const mainArr = row.mainline[mi];
-          if (mainArr.kind !== "arrow") continue;
-          const ta = row.track_arrows[mainArr.obj_id];
-          if (!ta) continue;
-
-          const inset = Math.min(3.0, mainArr.bbox.width * 0.05);
-          let taLeft = mainArr.bbox.left + inset;
-          let taRight = mainArr.bbox.right - inset;
-
-          for (let li = mi - 1; li >= 0; li--) {
-            if (row.mainline[li].kind === "fragment") {
-              const sp = massSpanByMol[row.mainline[li].obj_id];
-              if (sp) taLeft = Math.max(taLeft, sp.right + 6.0);
-              break;
+            const ylist = ly.yields[ta.obj_id] || [];
+            let curYb = (trackCy - 2.25) - gapAbove;
+            for (let i = ylist.length - 1; i >= 0; i--) {
+              const ytxt = ylist[i];
+              const dx = ta.bbox.cx - ytxt.bbox.cx;
+              const dy = curYb - ytxt.bbox.bottom;
+              if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+                E.updateObjectAfterTranslate(ytxt, dx, dy);
+                movedCount++;
+              }
+              if (cfg.center_text_justification) E.setTextCenterJustification(ytxt.element, ytxt.bbox);
+              curYb = ytxt.bbox.top - 2.5;
             }
-          }
-          for (let ri = mi + 1; ri < row.mainline.length; ri++) {
-            if (row.mainline[ri].kind === "fragment") {
-              const sp = massSpanByMol[row.mainline[ri].obj_id];
-              if (sp) taRight = Math.min(taRight, sp.left - 6.0);
-              break;
-            }
-          }
-          if (taRight - taLeft < 14.0) {
-            const mid = (taLeft + taRight) / 2.0;
-            taLeft = mid - 7.0;
-            taRight = mid + 7.0;
-          } else {
-            const maxHalf = Math.min(mainArr.bbox.cx - taLeft, taRight - mainArr.bbox.cx);
-            if (maxHalf >= 12.0) {
-              taLeft = mainArr.bbox.cx - maxHalf;
-              taRight = mainArr.bbox.cx + maxHalf;
-            }
-          }
-
-          const oldBb = ta.bbox;
-          E.setHorizontalArrowGeometry(ta, taLeft, taRight, trackCy);
-          if (Math.abs(oldBb.left - ta.bbox.left) > 0.2 || Math.abs(oldBb.cy - ta.bbox.cy) > 0.2 || Math.abs(oldBb.width - ta.bbox.width) > 0.2) {
-            movedCount++;
-          }
-          rowBottom = Math.max(rowBottom, ta.bbox.bottom);
-
-          const ylist = row.track_yields[ta.obj_id] || [];
-          let curYb = (trackCy - 2.25) - gapAbove;
-          for (let i = ylist.length - 1; i >= 0; i--) {
-            const ytxt = ylist[i];
-            const dx = ta.bbox.cx - ytxt.bbox.cx;
-            const dy = curYb - ytxt.bbox.bottom;
-            if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-              E.updateObjectAfterTranslate(ytxt, dx, dy);
-              movedCount++;
-            }
-            if (cfg.center_text_justification) E.setTextCenterJustification(ytxt.element, ytxt.bbox);
-            curYb = ytxt.bbox.top - 2.5;
           }
         }
       }
