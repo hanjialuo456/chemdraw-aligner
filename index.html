@@ -395,7 +395,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.23 · 构建于 2026-12-23 20:21:12</span>
+          <span class="version-pill" id="buildInfo">v1.24 · 构建于 2026-12-23 20:39:49</span>
           <span class="stats-pill" id="statsPill" title="仅记录使用次数，绝不上传任何化学文件">
             <span>📊 累计使用 <b id="statUses">0</b> 次</span>
           </span>
@@ -3459,48 +3459,53 @@
 
 </script>
   <script>
-    // ==================== 使用次数统计 ====================
-    // 若部署了 stats_worker.js 到 Cloudflare Workers，将地址填到此处即可切换为全网累计统计（留空则使用本地统计）
-    const STATS_API_URL = "";
+    // ==================== 全网累计使用次数统计（零隐私泄露，仅发 +1 计数） ====================
+    const ABACUS_NS = "hanjialuo456-chemdraw-aligner";
+    const ABACUS_KEY = "uses";
     const LOCAL_USES_KEY = "chemdraw_aligner_total_uses_v1";
+    let memUses = 0;
 
     function updateStatsUI(uses) {
+      const n = Number(uses);
+      if (!Number.isNaN(n) && n >= 0) {
+        memUses = Math.max(memUses, n);
+        try { localStorage.setItem(LOCAL_USES_KEY, String(memUses)); } catch (_) {}
+      }
       const uEl = document.getElementById("statUses");
-      if (uEl && uses != null) uEl.textContent = String(uses);
+      if (uEl) uEl.textContent = String(memUses);
     }
 
     function localRecordUsage(addUse = 0) {
-      let uses = Number(localStorage.getItem(LOCAL_USES_KEY) || "0");
-      if (addUse > 0) {
-        uses += addUse;
-        localStorage.setItem(LOCAL_USES_KEY, String(uses));
-      }
+      let uses = memUses;
+      try { uses = Math.max(uses, Number(localStorage.getItem(LOCAL_USES_KEY) || "0")); } catch (_) {}
+      if (addUse > 0) uses += addUse;
       updateStatsUI(uses);
     }
 
-    async function cloudStatsCall(action) {
-      if (!STATS_API_URL) {
-        localRecordUsage(action === "use" ? 1 : 0);
-        return;
-      }
+    async function cloudStatsCall(mode) {
+      // mode: "get" | "hit"
       try {
-        const res = await fetch(`${STATS_API_URL.replace(/\/$/, "")}/${action}`, {
-          method: "POST",
+        const res = await fetch(`https://abacus.jasoncameron.dev/${mode}/${ABACUS_NS}/${ABACUS_KEY}`, {
+          method: "GET",
           mode: "cors",
+          cache: "no-store",
         });
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
-        updateStatsUI(data.uses);
-      } catch (_) {
-        localRecordUsage(action === "use" ? 1 : 0);
-      }
+        if (typeof data.value === "number") {
+          updateStatsUI(data.value);
+          return;
+        }
+      } catch (_) {}
+      localRecordUsage(mode === "hit" ? 1 : 0);
     }
 
     function recordUsage() {
-      cloudStatsCall("use");
+      cloudStatsCall("hit");
     }
 
-    cloudStatsCall("ping");
+    localRecordUsage(0);
+    cloudStatsCall("get");
 
     const state = {
       filename: "",
@@ -3902,6 +3907,7 @@
       a.href = url; a.download = outName;
       document.body.appendChild(a); a.click(); a.remove();
       URL.revokeObjectURL(url);
+      recordUsage();
       showToast("已导出：" + outName);
     }
 
@@ -3916,6 +3922,7 @@
       a.href = url; a.download = base + "_全PPT对齐结果.zip";
       document.body.appendChild(a); a.click(); a.remove();
       URL.revokeObjectURL(url);
+      recordUsage();
       showToast("已打包导出全 PPT 对齐结果 (.zip)！");
     }
 
