@@ -395,7 +395,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.24 · 构建于 2026-12-23 20:39:49</span>
+          <span class="version-pill" id="buildInfo">v1.25 · 构建于 2026-12-24 21:07:14</span>
           <span class="stats-pill" id="statsPill" title="仅记录使用次数，绝不上传任何化学文件">
             <span>📊 累计使用 <b id="statUses">0</b> 次</span>
           </span>
@@ -1243,7 +1243,32 @@
     );
     const root = doc.documentElement;
     const stack = [root];
-    const decoderUtf8 = new TextDecoder("utf-8", { fatal: false });
+    const decUtf8Strict = new TextDecoder("utf-8", { fatal: true });
+    const decWin1252 = new TextDecoder("windows-1252");
+    let decGb = null;
+    try { decGb = new TextDecoder("gb18030", { fatal: true }); } catch (_) {}
+
+    function decodeCdxText(rawBytes) {
+      try {
+        return decUtf8Strict.decode(rawBytes);
+      } catch (_) {}
+      // 优先识别 Windows-1252 常见化学符号单字节（°=0xB0, ±=0xB1, µ=0xB5, ·=0xB7, ×=0xD7）
+      let hasWin1252ChemSym = false;
+      for (let i = 0; i < rawBytes.length; i++) {
+        const b = rawBytes[i];
+        if (b === 0xB0 || b === 0xB1 || b === 0xB5 || b === 0xB7 || b === 0xD7) {
+          // 若前后都是 ASCII 字符（如 60°C, BF3·Et2O），必为 Windows-1252 单字节符号而非 GBK
+          const prevAscii = i === 0 || rawBytes[i - 1] < 0x80;
+          const nextAscii = i + 1 >= rawBytes.length || rawBytes[i + 1] < 0x80;
+          if (prevAscii && nextAscii) { hasWin1252ChemSym = true; break; }
+        }
+      }
+      if (!hasWin1252ChemSym && decGb) {
+        try { return decGb.decode(rawBytes); } catch (_) {}
+      }
+      return decWin1252.decode(rawBytes);
+    }
+
     const fixedToPt = v => v / 65536.0;
     let hasCustomColors = false;
 
@@ -1353,7 +1378,7 @@
         const textOff = 2 + runCount * 10;
         if (textOff <= propLen) {
           const rawTxt = bytes.subarray(pOff + textOff, pOff + propLen);
-          const fullTxt = decoderUtf8.decode(rawTxt);
+          const fullTxt = decodeCdxText(rawTxt);
           if (runCount > 0) {
             const runs = [];
             for (let ri = 0; ri < runCount; ri++) {
@@ -1368,8 +1393,9 @@
             }
             for (let ri = 0; ri < runs.length; ri++) {
               const r = runs[ri];
-              const end = ri + 1 < runs.length ? runs[ri + 1].start : fullTxt.length;
-              const seg = fullTxt.slice(r.start, end);
+              const bStart = Math.min(r.start, rawTxt.length);
+              const bEnd = ri + 1 < runs.length ? Math.min(runs[ri + 1].start, rawTxt.length) : rawTxt.length;
+              const seg = decodeCdxText(rawTxt.subarray(bStart, bEnd));
               if (!seg) continue;
               const sEl = doc.createElement("s");
               sEl.setAttribute("font", "3");
@@ -1397,7 +1423,7 @@
         const rCount = dv.getUint16(pOff, true);
         const tOff = 2 + rCount * 10;
         if (tOff <= propLen) {
-          cur.setAttribute("Name", decoderUtf8.decode(bytes.subarray(pOff + tOff, pOff + propLen)));
+          cur.setAttribute("Name", decodeCdxText(bytes.subarray(pOff + tOff, pOff + propLen)));
         }
       } else if (tag === 0x0D03 && propLen >= 1) {
         // ObjectTag PositioningType (0=auto, 1=angle, 2=offset, 3=absolute)
