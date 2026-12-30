@@ -212,6 +212,57 @@
       display: flex; align-items: center; justify-content: center; padding: 12px;
     }
     .svg-box svg { width: 100%; height: auto; max-height: 380px; display: block; }
+    .preview-split {
+      display: grid;
+      grid-template-columns: 1fr 146px;
+      gap: 12px;
+      align-items: stretch;
+    }
+    @media (max-width: 760px) { .preview-split { grid-template-columns: 1fr; } }
+    .preview-side-actions {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 10px;
+      padding: 10px;
+      border-radius: 10px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+    }
+    .big-action-btn {
+      width: 100%;
+      border: none;
+      border-radius: 10px;
+      padding: 16px 10px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      font-weight: 700;
+      transition: all 0.15s ease;
+    }
+    .big-copy-btn {
+      background: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+      color: #ffffff;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+    }
+    .big-copy-btn:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(37, 99, 235, 0.34); }
+    .big-copy-btn.copied {
+      background: linear-gradient(135deg, #059669 0%, #047857 100%);
+      box-shadow: 0 4px 12px rgba(5, 150, 105, 0.28);
+    }
+    .big-dl-btn {
+      background: #ffffff;
+      color: #1e3a8a;
+      border: 1.5px solid #bfdbfe;
+      padding: 11px 10px;
+    }
+    .big-dl-btn:hover { background: #eff6ff; border-color: #2563eb; }
+    .big-btn-ico { font-size: 22px; line-height: 1; }
+    .big-btn-txt { font-size: 13.5px; }
+    .big-btn-sub { font-size: 11px; font-weight: 500; opacity: 0.85; }
     .empty-state {
       text-align: center; color: var(--muted); padding: 36px 20px;
     }
@@ -395,7 +446,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.28 · 构建于 2026-12-30 12:20:18</span>
+          <span class="version-pill" id="buildInfo">v1.29 · 构建于 2026-12-30 12:21:04</span>
           <span class="stats-pill" id="statsPill" title="仅记录使用次数，绝不上传任何化学文件">
             <span>📊 累计使用 <b id="statUses">0</b> 次</span>
           </span>
@@ -734,10 +785,23 @@
           <span class="tag-chip tag-after" id="afterStatusChip">等待导入</span>
         </div>
         <div class="panel-body">
-          <div class="svg-box" id="svgAfterBox">
-            <div class="empty-state">
-              <strong>请将 .pptx / .cdxml / .cdx 文件拖入左侧大框</strong>
-              导入后将立即展示对齐前后对比预览，并支持实时精细调节参数与自动添加 Step 1 / Step 2 步骤编号。
+          <div class="preview-split">
+            <div class="svg-box" id="svgAfterBox">
+              <div class="empty-state">
+                <strong>请将 .pptx / .cdxml / .cdx 文件拖入左侧大框，或直接按 Ctrl+V 粘贴</strong>
+                导入后将立即展示对齐前后对比预览，并支持实时精细调节参数与自动添加 Step 1 / Step 2 步骤编号。
+              </div>
+            </div>
+            <div class="preview-side-actions">
+              <button class="big-action-btn big-copy-btn" id="btnSideCopy">
+                <span class="big-btn-ico" id="sideCopyIco">📋</span>
+                <span class="big-btn-txt" id="sideCopyTxt">一键复制</span>
+                <span class="big-btn-sub">直接粘回 ChemDraw</span>
+              </button>
+              <button class="big-action-btn big-dl-btn" id="btnSideDownload">
+                <span class="big-btn-txt">⬇ 导出 .cdxml</span>
+                <span class="big-btn-sub">保存对齐后文件</span>
+              </button>
             </div>
           </div>
         </div>
@@ -4071,9 +4135,26 @@
 
     async function copyAlignedToClipboard() {
       if (!state.alignedCdxml) return showToast("请先导入或粘贴一个 ChemDraw 路线");
+      function flashSideCopyOk() {
+        const btn = document.getElementById("btnSideCopy");
+        const ico = document.getElementById("sideCopyIco");
+        const txt = document.getElementById("sideCopyTxt");
+        if (!btn) return;
+        btn.classList.add("copied");
+        if (ico) ico.textContent = "✅";
+        if (txt) txt.textContent = "已复制！";
+        clearTimeout(btn._t);
+        btn._t = setTimeout(() => {
+          btn.classList.remove("copied");
+          if (ico) ico.textContent = "📋";
+          if (txt) txt.textContent = "一键复制";
+        }, 1800);
+      }
+
       try {
         await navigator.clipboard.writeText(state.alignedCdxml);
         recordUsage();
+        flashSideCopyOk();
         showToast("已复制对齐后的 CDXML 到剪贴板！回 ChemDraw 粘贴即可");
       } catch (_) {
         const ta = document.createElement("textarea");
@@ -4085,6 +4166,7 @@
         document.execCommand("copy");
         ta.remove();
         recordUsage();
+        flashSideCopyOk();
         showToast("已复制对齐后的 CDXML 到剪贴板！回 ChemDraw 粘贴即可");
       }
     }
@@ -4119,8 +4201,10 @@
 
     document.getElementById("btnCopyCdxml").onclick = copyAlignedToClipboard;
     document.getElementById("btnCopyCdxml2").onclick = copyAlignedToClipboard;
+    document.getElementById("btnSideCopy").onclick = copyAlignedToClipboard;
     document.getElementById("btnDownload").onclick = downloadAligned;
     document.getElementById("btnDownload2").onclick = downloadAligned;
+    document.getElementById("btnSideDownload").onclick = downloadAligned;
     document.getElementById("btnDownloadZip").onclick = downloadPptxZip;
     document.getElementById("toggleGuides").onchange = renderAll;
     document.getElementById("btnResetRxn").onclick = () => {
