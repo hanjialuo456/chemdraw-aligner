@@ -395,7 +395,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.26 · 构建于 2026-12-24 21:11:13</span>
+          <span class="version-pill" id="buildInfo">v1.27 · 构建于 2026-12-30 12:16:41</span>
           <span class="stats-pill" id="statsPill" title="仅记录使用次数，绝不上传任何化学文件">
             <span>📊 累计使用 <b id="statUses">0</b> 次</span>
           </span>
@@ -406,7 +406,8 @@
     <div class="top-actions">
       <button class="btn btn-light" id="btnPickFile">📂 导入 PPT / CDXML / CDX</button>
       <input type="file" id="fileInput" accept=".pptx,.cdxml,.cdx" style="display:none" />
-      <button class="btn btn-white" id="btnDownload">⬇ 导出当前对齐后的 .cdxml</button>
+      <button class="btn btn-light" id="btnCopyCdxml">📋 复制对齐结果 (CDXML)</button>
+      <button class="btn btn-white" id="btnDownload">⬇ 导出 .cdxml</button>
     </div>
   </header>
 
@@ -420,9 +421,10 @@
         <div class="panel-body">
           <div class="dropzone" id="dropzone">
             <div class="dropzone-icon">📂</div>
-            <strong>拖拽文件到此处，或点击选择文件</strong>
-            <span>支持整份 PPT 自动逐页扫描提取 ChemDraw 路线，全部在本地内存处理</span>
+            <strong>拖拽文件到此处，或直接按 Ctrl+V 粘贴</strong>
+            <span>支持拖入整份 PPT / CDXML / CDX，或从 ChemDraw「Copy As → CDXML Text」后直接 Ctrl+V</span>
             <div class="dropzone-formats">
+              <span class="fmt-tag">Ctrl+V 粘贴</span>
               <span class="fmt-tag">.pptx</span>
               <span class="fmt-tag">.cdxml</span>
               <span class="fmt-tag">.cdx</span>
@@ -717,10 +719,11 @@
         <div class="badges" id="summaryBadges">
           <span class="badge badge-info">等待导入文件（支持 .pptx / .cdxml / .cdx）</span>
         </div>
-        <div style="display:flex;align-items:center;gap:12px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <label class="check-row" style="margin:0;">
             <input type="checkbox" id="toggleGuides" checked /> 显示对齐辅助线
           </label>
+          <button class="btn btn-outline btn-sm" id="btnCopyCdxml2">📋 复制对齐结果</button>
           <button class="btn btn-primary btn-sm" id="btnDownload2">⬇ 导出对齐后的 .cdxml</button>
         </div>
       </div>
@@ -4033,6 +4036,56 @@
       if (e.dataTransfer.files && e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
     };
 
+    async function copyAlignedToClipboard() {
+      if (!state.alignedCdxml) return showToast("请先导入或粘贴一个 ChemDraw 路线");
+      try {
+        await navigator.clipboard.writeText(state.alignedCdxml);
+        recordUsage();
+        showToast("已复制对齐后的 CDXML 到剪贴板！回 ChemDraw 粘贴即可");
+      } catch (_) {
+        const ta = document.createElement("textarea");
+        ta.value = state.alignedCdxml;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        recordUsage();
+        showToast("已复制对齐后的 CDXML 到剪贴板！回 ChemDraw 粘贴即可");
+      }
+    }
+
+    // 全局支持直接按 Ctrl+V 粘贴 CDXML 文本或拖入剪贴板文件
+    document.addEventListener("paste", e => {
+      const activeTag = (document.activeElement && document.activeElement.tagName || "").toLowerCase();
+      if (activeTag === "input" || activeTag === "textarea") return;
+      const dt = e.clipboardData;
+      if (!dt) return;
+      if (dt.files && dt.files.length > 0) {
+        e.preventDefault();
+        handleFile(dt.files[0]);
+        return;
+      }
+      const text = dt.getData("text/plain") || dt.getData("text/xml") || "";
+      if (text && /<CDXML[\s>]/i.test(text)) {
+        e.preventDefault();
+        state.pptxReport = null;
+        state.activePptxItemId = "";
+        document.getElementById("pptxPanel").style.display = "none";
+        state.filename = "clipboard_scheme.cdxml";
+        state.sourceCdxml = text;
+        updateFilePill("剪贴板粘贴路线.cdxml", "Ctrl+V");
+        reAnalyze();
+        recordUsage();
+        showToast("已从剪贴板识别并完成自动对齐！点「复制对齐结果」即可粘回 ChemDraw");
+      } else if (dt.items && Array.from(dt.items).some(it => it.type.startsWith("image/"))) {
+        showToast("检测到粘贴的是截图图片：在 ChemDraw 中请用 Edit → Copy As → CDXML Text 再粘贴，或使用桌面剪贴板小助手");
+      }
+    });
+
+    document.getElementById("btnCopyCdxml").onclick = copyAlignedToClipboard;
+    document.getElementById("btnCopyCdxml2").onclick = copyAlignedToClipboard;
     document.getElementById("btnDownload").onclick = downloadAligned;
     document.getElementById("btnDownload2").onclick = downloadAligned;
     document.getElementById("btnDownloadZip").onclick = downloadPptxZip;
