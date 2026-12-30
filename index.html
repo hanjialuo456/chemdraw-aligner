@@ -395,7 +395,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.27 · 构建于 2026-12-30 12:16:41</span>
+          <span class="version-pill" id="buildInfo">v1.28 · 构建于 2026-12-30 12:20:18</span>
           <span class="stats-pill" id="statsPill" title="仅记录使用次数，绝不上传任何化学文件">
             <span>📊 累计使用 <b id="statUses">0</b> 次</span>
           </span>
@@ -1935,50 +1935,70 @@
       row.mainline.sort((a, b) => a.bbox.left - b.bbox.left);
       const mainArrows = row.mainline.filter(o => o.kind === "arrow");
 
-      // 将本行下方所有追踪箭头按 Y 聚合成多层平行追踪轨（如第 1 层小试 + 第 2 层放大）
-      const tArrowsByY = [...rowTrackArrowsRaw[i]].sort((a, b) => a.bbox.cy - b.bbox.cy);
-      const rawLayers = [];
-      for (const ta of tArrowsByY) {
-        let placed = false;
-        for (const ly of rawLayers) {
-          const lyCy = ly.reduce((s, x) => s + x.bbox.cy, 0) / ly.length;
-          if (Math.abs(ta.bbox.cy - lyCy) <= 12.0) {
-            ly.push(ta);
-            placed = true;
-            break;
-          }
+      // 先把本行下方每条追踪箭头按 X 中心匹配到正上方对应的主箭头
+      // 核心判定：只有当“同一个主箭头下方存在 2 条及以上追踪箭头”时，才是真正的多层平行追踪轨（如小试+放大）；
+      // 若每个主箭头下方最多只有 1 条追踪箭头，无论原图被打乱成多高多低，一律归入同 1 层并强制拉平到同一水平线！
+      const byMainArrow = {};
+      for (const ma of mainArrows) byMainArrow[ma.obj_id] = [];
+      for (const ta of rowTrackArrowsRaw[i]) {
+        if (!mainArrows.length) break;
+        let bestMa = mainArrows[0], bestDx = Math.abs(ta.bbox.cx - mainArrows[0].bbox.cx);
+        for (const ma of mainArrows) {
+          const dx = Math.abs(ta.bbox.cx - ma.bbox.cx);
+          if (dx < bestDx) { bestDx = dx; bestMa = ma; }
         }
-        if (!placed) rawLayers.push([ta]);
+        ta.attached_to = bestMa.obj_id;
+        byMainArrow[bestMa.obj_id].push(ta);
       }
 
-      rawLayers.sort((a, b) =>
-        (a.reduce((s, x) => s + x.bbox.cy, 0) / a.length) -
-        (b.reduce((s, x) => s + x.bbox.cy, 0) / b.length)
-      );
-
-      for (const lyArrows of rawLayers) {
+      const maxPerArrow = Math.max(0, ...Object.values(byMainArrow).map(list => list.length));
+      if (maxPerArrow === 1) {
+        // 单层追踪轨：全部归入同一层（即使原图被打乱差了 50pt 也全部拉平到同一水平线！）
+        const allTa = Object.values(byMainArrow).flat();
         const layerObj = {
-          origCy: lyArrows.reduce((s, x) => s + x.bbox.cy, 0) / lyArrows.length,
+          origCy: allTa.reduce((s, x) => s + x.bbox.cy, 0) / allTa.length,
           arrows: {},
           yields: {},
           masses: {},
         };
-        const sortedX = [...lyArrows].sort((a, b) => a.bbox.cx - b.bbox.cx);
-        const usedMain = new Set();
-        for (const ta of sortedX) {
-          const cands = mainArrows.filter(ma => !usedMain.has(ma.obj_id));
-          if (!cands.length) break;
-          let bestMa = cands[0], bestDx = Math.abs(ta.bbox.cx - cands[0].bbox.cx);
-          for (const ma of cands) {
-            const dx = Math.abs(ta.bbox.cx - ma.bbox.cx);
-            if (dx < bestDx) { bestDx = dx; bestMa = ma; }
-          }
-          usedMain.add(bestMa.obj_id);
-          ta.attached_to = bestMa.obj_id;
-          layerObj.arrows[bestMa.obj_id] = ta;
-          if (!row.track_arrows[bestMa.obj_id]) row.track_arrows[bestMa.obj_id] = ta;
+        for (const ta of allTa) {
+          layerObj.arrows[ta.attached_to] = ta;
+          row.track_arrows[ta.attached_to] = ta;
         }
         row.track_layers.push(layerObj);
+      } else if (maxPerArrow >= 2) {
+        // 真正的多层平行追踪轨（如第 1 层小试 + 第 2 层放大）：先用拥有满层数的主箭头确立各层基准 Y
+        const fullLists = Object.values(byMainArrow).filter(list => list.length === maxPerArrow);
+        for (const list of fullLists) list.sort((a, b) => a.bbox.cy - b.bbox.cy);
+        const layerRefCys = [];
+        for (let k = 0; k < maxPerArrow; k++) {
+          const avgY = fullLists.reduce((s, list) => s + list[k].bbox.cy, 0) / fullLists.length;
+          layerRefCys.push(avgY);
+          row.track_layers.push({ origCy: avgY, arrows: {}, yields: {}, masses: {} });
+        }
+        for (const [maId, list] of Object.entries(byMainArrow)) {
+          if (!list.length) continue;
+          list.sort((a, b) => a.bbox.cy - b.bbox.cy);
+          if (list.length === maxPerArrow) {
+            for (let k = 0; k < maxPerArrow; k++) {
+              row.track_layers[k].arrows[maId] = list[k];
+              if (k === 0) row.track_arrows[maId] = list[k];
+            }
+          } else {
+            const usedLayers = new Set();
+            for (const ta of list) {
+              let bestK = 0, bestD = Infinity;
+              for (let k = 0; k < maxPerArrow; k++) {
+                if (usedLayers.has(k)) continue;
+                const d = Math.abs(ta.bbox.cy - layerRefCys[k]);
+                if (d < bestD) { bestD = d; bestK = k; }
+              }
+              usedLayers.add(bestK);
+              row.track_layers[bestK].arrows[maId] = ta;
+              if (!row.track_arrows[maId]) row.track_arrows[maId] = ta;
+            }
+          }
+        }
       }
     }
 
@@ -2100,8 +2120,21 @@
       txt.row_index = ownerI;
       txt.attached_to = bestMol.obj_id;
 
-      if (row.track_layers.length) {
-        // 找到垂直距离最近的追踪层（支持 1 层、2 层小试/放大、3 层平行追踪轨！）
+      if (row.track_layers.length === 1) {
+        // 单层追踪轨：允许原图打乱后投料量偏离平均追踪高度 ±35pt（全部收回并拉平到同一条水平线！）
+        const ly = row.track_layers[0];
+        const taYs = Object.values(ly.arrows).map(a => a.bbox.cy);
+        const minTaY = Math.min(...taYs);
+        const maxTaY = Math.max(...taYs);
+        const looksLikeMass = /(?:\d+\s*(?:mg|g|kg|ug|ml|l|mmol|mol)|crude|lcms|progress|ok)/i.test(txt.text || "");
+        if ((minTaY - 14.0) <= txt.bbox.cy && txt.bbox.cy <= (maxTaY + 14.0) && (looksLikeMass || txt.bbox.cy <= maxTaY + 6.0)) {
+          txt.role = "track_mass";
+          (ly.masses[bestMol.obj_id] ||= []).push(txt);
+          (row.track_masses[bestMol.obj_id] ||= []).push(txt);
+          continue;
+        }
+      } else if (row.track_layers.length >= 2) {
+        // 多层平行追踪轨（如小试+放大）：按垂直距离最近归入对应层
         let bestLayer = row.track_layers[0];
         let bestDy = Math.abs(txt.bbox.cy - bestLayer.origCy);
         for (const ly of row.track_layers) {
