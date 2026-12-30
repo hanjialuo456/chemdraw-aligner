@@ -446,7 +446,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.30 · 构建于 2026-12-30 12:25:22</span>
+          <span class="version-pill" id="buildInfo">v1.31 · 构建于 2026-12-30 12:26:10</span>
           <span class="stats-pill" id="statsPill" title="仅记录使用次数，绝不上传任何化学文件">
             <span>📊 累计使用 <b id="statUses">0</b> 次</span>
           </span>
@@ -3787,8 +3787,62 @@
       document.getElementById("cdxTag").textContent = tag || "";
     }
 
+    const PREFS_KEY = "chemdraw_aligner_user_prefs_v1";
+
+    function saveUserPrefs() {
+      try {
+        const prefs = getConfig();
+        prefs.toggleGuides = document.getElementById("toggleGuides").checked;
+        localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+      } catch (_) {}
+    }
+
+    function loadUserPrefs() {
+      try {
+        const raw = localStorage.getItem(PREFS_KEY);
+        if (!raw) return;
+        const p = JSON.parse(raw);
+        if (!p || typeof p !== "object") return;
+
+        // 恢复数值滑块与输入框
+        for (const k of SLIDER_KEYS) {
+          if (p[k] !== undefined && !Number.isNaN(Number(p[k]))) {
+            const sl = document.getElementById("cfg_" + k);
+            const nm = document.getElementById("num_" + k);
+            if (sl) sl.value = p[k];
+            if (nm) nm.value = p[k];
+          }
+        }
+        // 恢复文本与数字输入
+        for (const id of ["cfg_step_prefix", "cfg_step_start", "cfg_comp_prefix", "cfg_comp_suffix", "cfg_comp_start"]) {
+          const key = id.replace(/^cfg_/, "");
+          const el = document.getElementById(id);
+          if (el && p[key] !== undefined) el.value = p[key];
+        }
+        // 恢复全部复选开关
+        const boolIds = [
+          "cfg_add_step_labels", "cfg_step_bold",
+          "cfg_add_comp_labels", "cfg_comp_number_above_arrow", "cfg_comp_bold",
+          "cfg_auto_subscript_conditions", "cfg_auto_space_after_comma",
+          "cfg_unify_arrow_length", "cfg_align_rows_left", "cfg_unify_row_label_y",
+          "cfg_center_text_justification",
+        ];
+        for (const id of boolIds) {
+          const key = id.replace(/^cfg_/, "");
+          const el = document.getElementById(id);
+          if (el && typeof p[key] === "boolean") el.checked = p[key];
+        }
+        if (typeof p.toggleGuides === "boolean") {
+          document.getElementById("toggleGuides").checked = p.toggleGuides;
+        }
+        document.getElementById("stepSubControls").classList.toggle("disabled", !document.getElementById("cfg_add_step_labels").checked);
+        document.getElementById("compSubControls").classList.toggle("disabled", !document.getElementById("cfg_add_comp_labels").checked);
+      } catch (_) {}
+    }
+
     let analyzeTimer = null;
     function scheduleAnalyze() {
+      saveUserPrefs();
       clearTimeout(analyzeTimer);
       analyzeTimer = setTimeout(() => {
         if (state.pptxReport && state.pptxReport.items) {
@@ -4192,7 +4246,7 @@
     document.getElementById("btnSideCopy").onclick = copyAlignedToClipboard;
     document.getElementById("btnSideDownload").onclick = downloadAligned;
     document.getElementById("btnDownloadZip").onclick = downloadPptxZip;
-    document.getElementById("toggleGuides").onchange = renderAll;
+    document.getElementById("toggleGuides").onchange = () => { saveUserPrefs(); renderAll(); };
     document.getElementById("btnResetRxn").onclick = () => {
       applyPreset("rxn");
       showToast("已恢复 ChemDraw 原生 RXN 默认参数");
@@ -4238,12 +4292,14 @@
     // Step & Compound 自动编号开关与输入框
     document.getElementById("cfg_add_step_labels").addEventListener("change", e => {
       document.getElementById("stepSubControls").classList.toggle("disabled", !e.target.checked);
-      syncPillStyles();
+      loadUserPrefs();
+    syncPillStyles();
       scheduleAnalyze();
     });
     document.getElementById("cfg_add_comp_labels").addEventListener("change", e => {
       document.getElementById("compSubControls").classList.toggle("disabled", !e.target.checked);
-      syncPillStyles();
+      loadUserPrefs();
+    syncPillStyles();
       scheduleAnalyze();
     });
     ["cfg_step_prefix", "cfg_step_start", "cfg_step_bold",
@@ -4251,6 +4307,7 @@
      "cfg_auto_subscript_conditions", "cfg_auto_space_after_comma", "cfg_unify_arrow_length", "cfg_align_rows_left", "cfg_unify_row_label_y", "cfg_center_text_justification"]
       .forEach(id => document.getElementById(id).addEventListener("input", () => { syncPillStyles(); scheduleAnalyze(); }));
 
+    loadUserPrefs();
     syncPillStyles();
 
     document.querySelectorAll(".preset-btn").forEach(btn => {
