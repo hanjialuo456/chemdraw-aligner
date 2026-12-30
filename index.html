@@ -446,20 +446,15 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.29 · 构建于 2026-12-30 12:21:04</span>
+          <span class="version-pill" id="buildInfo">v1.30 · 构建于 2026-12-30 12:25:22</span>
           <span class="stats-pill" id="statsPill" title="仅记录使用次数，绝不上传任何化学文件">
             <span>📊 累计使用 <b id="statUses">0</b> 次</span>
           </span>
         </h1>
-        <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step 编号</p>
+        <p>实测 0.01 pt 级 ChemDraw 原生 RXN 公式 · 支持整份 PPTX 逐页体检、双轨对齐与自动 Step/化合物编号</p>
       </div>
     </div>
-    <div class="top-actions">
-      <button class="btn btn-light" id="btnPickFile">📂 导入 PPT / CDXML / CDX</button>
-      <input type="file" id="fileInput" accept=".pptx,.cdxml,.cdx" style="display:none" />
-      <button class="btn btn-light" id="btnCopyCdxml">📋 复制对齐结果 (CDXML)</button>
-      <button class="btn btn-white" id="btnDownload">⬇ 导出 .cdxml</button>
-    </div>
+    <input type="file" id="fileInput" accept=".pptx,.cdxml,.cdx" style="display:none" />
   </header>
 
   <div class="layout">
@@ -768,14 +763,7 @@
 
       <div class="summary-bar">
         <div class="badges" id="summaryBadges">
-          <span class="badge badge-info">等待导入文件（支持 .pptx / .cdxml / .cdx）</span>
-        </div>
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <label class="check-row" style="margin:0;">
-            <input type="checkbox" id="toggleGuides" checked /> 显示对齐辅助线
-          </label>
-          <button class="btn btn-outline btn-sm" id="btnCopyCdxml2">📋 复制对齐结果</button>
-          <button class="btn btn-primary btn-sm" id="btnDownload2">⬇ 导出对齐后的 .cdxml</button>
+          <span class="badge badge-info">等待导入文件（支持 .pptx / .cdxml / .cdx 或直接 Ctrl+V 粘贴）</span>
         </div>
       </div>
 
@@ -802,6 +790,9 @@
                 <span class="big-btn-txt">⬇ 导出 .cdxml</span>
                 <span class="big-btn-sub">保存对齐后文件</span>
               </button>
+              <label class="check-row" style="margin:2px auto 0;font-size:12px;color:#475569;">
+                <input type="checkbox" id="toggleGuides" checked /> 显示对齐辅助线
+              </label>
             </div>
           </div>
         </div>
@@ -4118,8 +4109,7 @@
       showToast("已打包导出全 PPT 对齐结果 (.zip)！");
     }
 
-    // 文件上传事件
-    document.getElementById("btnPickFile").onclick = () => document.getElementById("fileInput").click();
+    // 文件上传事件（唯一入口：左侧大拖拽框 + 全局 Ctrl+V）
     document.getElementById("dropzone").onclick = () => document.getElementById("fileInput").click();
     document.getElementById("fileInput").onchange = e => {
       if (e.target.files && e.target.files[0]) handleFile(e.target.files[0]);
@@ -4199,11 +4189,7 @@
       }
     });
 
-    document.getElementById("btnCopyCdxml").onclick = copyAlignedToClipboard;
-    document.getElementById("btnCopyCdxml2").onclick = copyAlignedToClipboard;
     document.getElementById("btnSideCopy").onclick = copyAlignedToClipboard;
-    document.getElementById("btnDownload").onclick = downloadAligned;
-    document.getElementById("btnDownload2").onclick = downloadAligned;
     document.getElementById("btnSideDownload").onclick = downloadAligned;
     document.getElementById("btnDownloadZip").onclick = downloadPptxZip;
     document.getElementById("toggleGuides").onchange = renderAll;
