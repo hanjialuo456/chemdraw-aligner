@@ -446,7 +446,7 @@
         <h1>
           ChemDraw 合成路线检查与 RXN 对齐工具
           <span class="privacy-pill">🔒 纯本地浏览器运行 · 文件绝不上传服务器</span>
-          <span class="version-pill" id="buildInfo">v1.33 · 构建于 2026-12-30 19:57:31</span>
+          <span class="version-pill" id="buildInfo">v1.34 · 构建于 2026-12-30 20:38:24</span>
           <span class="stats-pill" id="statsPill" title="仅记录使用次数，绝不上传任何化学文件">
             <span>📊 累计使用 <b id="statUses">0</b> 次</span>
           </span>
@@ -518,7 +518,7 @@
                 <div class="t-ico" style="width:22px;height:22px;font-size:12px;">↳</div>
                 <div>
                   <div class="t-title" style="font-size:12px;">箭头上方结构式也一起编号</div>
-                  <div class="t-desc">按反应顺序顺延标注在上方试剂结构式顶部</div>
+                  <div class="t-desc">无编号的上方试剂在右下角顺延编号，已有编号保持原位与原文本</div>
                 </div>
               </div>
               <span class="switch-ui"><input type="checkbox" id="cfg_comp_number_above_arrow" /><span class="switch-track"></span></span>
@@ -2384,7 +2384,18 @@
 
         const conds = [...(row.cond_above[obj.obj_id] || []), ...(row.cond_below[obj.obj_id] || [])];
         for (const cond of conds) {
-          const dx = Math.abs(cond.bbox.cx - obj.bbox.cx);
+          let condCx = cond.bbox.cx;
+          let condW = cond.bbox.width;
+          if (cond.kind === "fragment") {
+            const attached = row.comp_labels[cond.obj_id] || [];
+            if (attached.length) {
+              const gL = Math.min(cond.bbox.left, ...attached.map(l => l.bbox.left));
+              const gR = Math.max(cond.bbox.right, ...attached.map(l => l.bbox.right));
+              condCx = (gL + gR) / 2.0;
+              condW = gR - gL;
+            }
+          }
+          const dx = Math.abs(condCx - obj.bbox.cx);
           if (dx > tol) {
             const posName = cond.role === "cond_above" ? "上方" : "下方";
             const labelDesc = cond.kind === "fragment" ? "结构式试剂" : `条件“${shortText(cond.text)}”`;
@@ -2396,14 +2407,14 @@
               deviation_pt: round2(dx),
             });
           }
-          if (cond.bbox.width > arrLen - 2.0) {
+          if (condW > arrLen - 2.0) {
             const labelDesc = cond.kind === "fragment" ? "结构式试剂" : `条件“${shortText(cond.text)}”`;
             issues.push({
               severity: "warn",
               category: "箭头短于反应条件",
-              message: `第 ${rNum} 行${labelDesc}宽 ${cond.bbox.width.toFixed(1)} pt，但箭头仅长 ${arrLen.toFixed(1)} pt。`,
+              message: `第 ${rNum} 行${labelDesc}宽 ${condW.toFixed(1)} pt，但箭头仅长 ${arrLen.toFixed(1)} pt。`,
               object_ids: [cond.obj_id, obj.obj_id],
-              deviation_pt: round2(Math.max(0, cond.bbox.width - arrLen)),
+              deviation_pt: round2(Math.max(0, condW - arrLen)),
             });
           }
         }
@@ -2574,13 +2585,22 @@
             targets.push({ frag: obj, desc: `第 ${rNum} 行主路线分子` });
           } else if (obj.kind === "arrow" && cfg.comp_number_above_arrow) {
             for (const c of (row.cond_above[obj.obj_id] || [])) {
-              if (c.kind === "fragment") targets.push({ frag: c, desc: `第 ${rNum} 行箭头上方结构式` });
+              if (c.kind === "fragment") {
+                targets.push({ frag: c, desc: `第 ${rNum} 行箭头上方结构式`, isAboveArrow: true });
+              }
             }
           }
           for (const t of targets) {
             idxInRow++;
             const expectedText = `${pref}${expectedNum}${suff}`;
             const existing = row.comp_labels[t.frag.obj_id] || [];
+            if (t.isAboveArrow && existing.length > 0) {
+              // 箭头上方结构式已自带编号：若恰好等于当前顺延号则正常顺延，否则视为用户自定义代号（如 C345）原样保留且不占号
+              if ((existing[0].text || "").trim() === expectedText.trim()) {
+                expectedNum++;
+              }
+              continue;
+            }
             if (!existing.length) {
               issues.push({
                 severity: "warn",
@@ -2654,7 +2674,8 @@
             compTextByFrag[obj.obj_id] = `${cPref}${compCounter++}${cSuff}`;
           } else if (obj.kind === "arrow" && cfg.comp_number_above_arrow) {
             for (const c of (row.cond_above[obj.obj_id] || [])) {
-              if (c.kind === "fragment") {
+              // 箭头上方结构式若已自带编号（如 C345、B6），绝不改写且不占用序号
+              if (c.kind === "fragment" && !(row.comp_labels[c.obj_id] || []).length) {
                 compTextByFrag[c.obj_id] = `${cPref}${compCounter++}${cSuff}`;
               }
             }
@@ -2676,10 +2697,17 @@
           }
         }
         let maxCondW = conds.length ? Math.max(...conds.map(c => c.bbox.width)) : 0;
+        const cFontForW = Math.max(6, Number(cfg.comp_font_size) || 10);
         for (const c of (row.cond_above[obj.obj_id] || [])) {
           if (c.kind === "fragment") {
-            for (const lb of (row.comp_labels[c.obj_id] || [])) {
-              maxCondW = Math.max(maxCondW, lb.bbox.width);
+            const attached = row.comp_labels[c.obj_id] || [];
+            if (attached.length) {
+              const gL = Math.min(c.bbox.left, ...attached.map(l => l.bbox.left));
+              const gR = Math.max(c.bbox.right, ...attached.map(l => l.bbox.right));
+              maxCondW = Math.max(maxCondW, gR - gL);
+            } else if (cfg.add_comp_labels && cfg.comp_number_above_arrow && compTextByFrag[c.obj_id]) {
+              const estW = Math.max(12, compTextByFrag[c.obj_id].length * cFontForW * 0.60);
+              maxCondW = Math.max(maxCondW, c.bbox.width + 3.0 + estW);
             }
           }
         }
@@ -2710,17 +2738,19 @@
       const cGapForTop = Math.max(0, Number(cfg.comp_gap) ?? 6.0);
       let maxAboveH = 0;
       for (const conds of Object.values(row.cond_above)) {
-        let h = conds.reduce((s, c) => s + c.bbox.height, 0) + Math.max(0, conds.length - 1) * 3 + gapAbove + 3;
-        if (cfg.add_comp_labels && cfg.comp_number_above_arrow && conds.some(c => c.kind === "fragment")) {
-          h += cFontForTop * 1.2 + Math.min(cGapForTop, 6.0);
-        } else {
-          for (const c of conds) {
-            if (c.kind === "fragment") {
-              const ex = row.comp_labels[c.obj_id] || [];
-              if (ex.length) {
-                h += ex.reduce((s, lb) => s + lb.bbox.height + 2.5, 0) + 4.0;
-              }
+        let h = gapAbove + 3 + Math.max(0, conds.length - 1) * 3;
+        for (const c of conds) {
+          if (c.kind === "fragment") {
+            const ex = row.comp_labels[c.obj_id] || [];
+            if (ex.length) {
+              const gT = Math.min(c.bbox.top, ...ex.map(l => l.bbox.top));
+              const gB = Math.max(c.bbox.bottom, ...ex.map(l => l.bbox.bottom));
+              h += (gB - gT);
+            } else {
+              h += c.bbox.height;
             }
+          } else {
+            h += c.bbox.height;
           }
         }
         maxAboveH = Math.max(maxAboveH, h);
@@ -2771,6 +2801,36 @@
           const cond = aboveList[i];
           if (cfg.auto_subscript_conditions && cond.kind === "text") {
             applyAutoSubscriptToTextElement(doc, cond.element);
+          }
+          if (cond.kind === "fragment") {
+            const attached = row.comp_labels[cond.obj_id] || [];
+            if (attached.length) {
+              // 箭头上方结构式自带编号（如 C345）：作为刚体一起平移，100% 保持原相对位置不变
+              const gL = Math.min(cond.bbox.left, ...attached.map(l => l.bbox.left));
+              const gR = Math.max(cond.bbox.right, ...attached.map(l => l.bbox.right));
+              const gT = Math.min(cond.bbox.top, ...attached.map(l => l.bbox.top));
+              const gB = Math.max(cond.bbox.bottom, ...attached.map(l => l.bbox.bottom));
+              const dx = arrCx - (gL + gR) / 2.0;
+              const dy = curBottom - gB;
+              if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+                E.updateObjectAfterTranslate(cond, dx, dy);
+                for (const lb of attached) E.updateObjectAfterTranslate(lb, dx, dy);
+                movedCount++;
+              }
+              curBottom = (gT + dy) - 3.0;
+              continue;
+            } else if (cfg.add_comp_labels && cfg.comp_number_above_arrow && compTextByFrag[cond.obj_id]) {
+              // 即将于右下角新增编号：预留右侧宽度让「结构式+右下角编号」整体居中于箭头
+              const estW = Math.max(12, compTextByFrag[cond.obj_id].length * cFontForTop * 0.60);
+              const dx = (arrCx - (estW + 3.0) / 2.0) - cond.bbox.cx;
+              const dy = curBottom - cond.bbox.bottom;
+              if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+                E.updateObjectAfterTranslate(cond, dx, dy);
+                movedCount++;
+              }
+              curBottom = cond.bbox.top - 3.0;
+              continue;
+            }
           }
           const dx = arrCx - cond.bbox.cx;
           const dy = curBottom - cond.bbox.bottom;
@@ -2983,24 +3043,17 @@
         for (const ma of row.mainline.filter(o => o.kind === "arrow")) {
           const aboveStructs = (row.cond_above[ma.obj_id] || []).filter(c => c.kind === "fragment");
           for (const stFrag of aboveStructs) {
+            const existing = row.comp_labels[stFrag.obj_id] || [];
+            // 已有自带编号（如 C345、B6）已随结构式刚体平移，原样保留文本与相对位置，不做任何改动
+            if (existing.length > 0) continue;
             if (cfg.comp_number_above_arrow && compTextByFrag[stFrag.obj_id]) {
+              // 新生成的箭头上方结构式编号：默认放在结构式右下角（与 C345 同位置风格）
+              const sTxt = compTextByFrag[stFrag.obj_id];
+              const estW = Math.max(12, sTxt.length * cFont * 0.60);
               const estH = cFont * 1.2;
-              const topAboveStruct = stFrag.bbox.top - Math.min(cGap, 6.0) - estH;
-              upsertCompLabelForFrag(stFrag, stFrag.bbox.cx, topAboveStruct, compTextByFrag[stFrag.obj_id]);
-            } else {
-              // 保留上方结构式自带的原有编号/代号（如 C345、B6），居中对齐在结构式正上方，绝不删除
-              const existing = row.comp_labels[stFrag.obj_id] || [];
-              let curBtm = stFrag.bbox.top - 4.0;
-              for (let i = existing.length - 1; i >= 0; i--) {
-                const lb = existing[i];
-                const dx = stFrag.bbox.cx - lb.bbox.cx;
-                const dy = curBtm - lb.bbox.bottom;
-                if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-                  E.updateObjectAfterTranslate(lb, dx, dy);
-                  movedCount++;
-                }
-                curBtm = lb.bbox.top - 2.5;
-              }
+              const targetCx = stFrag.bbox.right + 3.0 + estW / 2.0;
+              const targetTop = stFrag.bbox.bottom - estH;
+              upsertCompLabelForFrag(stFrag, targetCx, targetTop, sTxt);
             }
           }
         }
@@ -3020,25 +3073,7 @@
             rowBottom = Math.max(rowBottom, lb.bbox.bottom);
           }
         }
-        // 未开启自动化合物编号时，也把箭头上方结构式自带的原有编号（如 B6）居中保持在结构式正上方/下方，不掉进箭头下方条件
-        for (const ma of row.mainline.filter(o => o.kind === "arrow")) {
-          const aboveStructs = (row.cond_above[ma.obj_id] || []).filter(c => c.kind === "fragment");
-          for (const stFrag of aboveStructs) {
-            const existing = row.comp_labels[stFrag.obj_id] || [];
-            if (!existing.length) continue;
-            let curBtm = stFrag.bbox.top - 4.0;
-            for (let i = existing.length - 1; i >= 0; i--) {
-              const lb = existing[i];
-              const dx = stFrag.bbox.cx - lb.bbox.cx;
-              const dy = curBtm - lb.bbox.bottom;
-              if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
-                E.updateObjectAfterTranslate(lb, dx, dy);
-                movedCount++;
-              }
-              curBtm = lb.bbox.top - 2.5;
-            }
-          }
-        }
+        // 未开启自动化合物编号时，箭头上方结构式自带的原有编号（如 C345、B6）已在上方刚体平移中保持相对位置不变
       }
 
       // 6. 逐层排布本行下方的多批次平行追踪轨（第 1 层小试、第 2 层放大...各自严丝合缝在同一水平线上）
